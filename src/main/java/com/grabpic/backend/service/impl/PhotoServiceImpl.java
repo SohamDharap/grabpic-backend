@@ -145,16 +145,22 @@ public class PhotoServiceImpl implements PhotoService {
         String displayThumbnailUrl = asset.getThumbnailUrl();
         if (storageProperties.isGenerateSignedUrlsForThumbnails() && displayThumbnailUrl != null) {
             try {
-                displayThumbnailUrl = storageService.generateSignedUrl(displayThumbnailUrl, duration);
+                String signed = storageService.generateSignedUrl(displayThumbnailUrl, duration);
+                if (signed != null) {
+                    displayThumbnailUrl = signed;
+                }
             } catch (Exception e) {
                 log.warn("Failed to generate signed URL for thumbnail key='{}': {}", asset.getThumbnailUrl(), e.getMessage());
             }
         }
 
-        String displayAssetUrl = null;
-        if (!storageProperties.isGenerateOriginalSignedUrlOnDemand() && asset.getAssetUrl() != null) {
+        String displayAssetUrl = asset.getAssetUrl();
+        if (asset.getAssetUrl() != null) {
             try {
-                displayAssetUrl = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+                String signed = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+                if (signed != null) {
+                    displayAssetUrl = signed;
+                }
             } catch (Exception e) {
                 log.warn("Failed to generate signed URL for asset key='{}': {}", asset.getAssetUrl(), e.getMessage());
             }

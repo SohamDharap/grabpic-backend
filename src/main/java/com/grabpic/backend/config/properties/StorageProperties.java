@@ -21,7 +21,7 @@ public class StorageProperties {
 
     private boolean generateSignedUrlsForThumbnails = true;
 
-    private boolean generateOriginalSignedUrlOnDemand = true;
+    private boolean generateOriginalSignedUrlOnDemand = false;
 
     private boolean useSignedUrlsForUploadResponses = true;
 

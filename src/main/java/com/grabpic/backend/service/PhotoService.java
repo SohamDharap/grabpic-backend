@@ -7,17 +7,17 @@ import java.util.List;
 public interface PhotoService {
 
     /**
-     * Retrieves all photos associated with a main event with signed URLs for thumbnails.
+     * Retrieves all photos associated with a main event with signed URLs for thumbnails and original assets.
      */
     List<UploadResponseDto> getPhotosByEvent(Long eventId, Long photographerId);
 
     /**
-     * Retrieves all photos associated with a specific sub-event with signed URLs for thumbnails.
+     * Retrieves all photos associated with a specific sub-event with signed URLs for thumbnails and original assets.
      */
     List<UploadResponseDto> getPhotosBySubEvent(Long eventId, Long subEventId, Long photographerId);
 
     /**
-     * Retrieves all photos of an event for public guests using public token with signed URLs for thumbnails.
+     * Retrieves all photos of an event for public guests using public token with signed URLs for thumbnails and original assets.
      */
     List<UploadResponseDto> getPhotosByPublicToken(String publicToken);
 
