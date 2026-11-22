@@ -388,8 +388,8 @@ public class UploadServiceImpl implements UploadService {
                 Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
                 return storageService.generateSignedUrl(objectKey, duration);
             } catch (Exception e) {
-                log.warn("Could not generate signed URL for upload response (key={}): {}", objectKey, e.getMessage());
-                return objectKey;
+                log.error("Could not generate signed URL for upload response (key={}): {}", objectKey, e.getMessage());
+                return null;
             }
         }
         return objectKey;

@@ -70,21 +70,23 @@ public class SearchServiceImpl implements SearchService {
 
                 // Include matches with Cosine Distance <= 0.75 (Cosine Similarity >= 0.25)
                 if (distance <= 0.75) {
-                    String signedThumbnailUrl = thumbnailKey;
+                    String signedThumbnailUrl = null;
                     if (storageProperties.isGenerateSignedUrlsForThumbnails() && thumbnailKey != null) {
                         try {
                             signedThumbnailUrl = storageService.generateSignedUrl(thumbnailKey, signedUrlDuration);
                         } catch (Exception e) {
-                            log.warn("Failed to sign thumbnail URL for key '{}': {}", thumbnailKey, e.getMessage());
+                            log.error("Failed to sign thumbnail URL for key '{}' (assetId={}): {}", thumbnailKey, assetId, e.getMessage());
+                            signedThumbnailUrl = null;
                         }
                     }
 
-                    String signedAssetUrl = assetKey;
+                    String signedAssetUrl = null;
                     if (assetKey != null) {
                         try {
                             signedAssetUrl = storageService.generateSignedUrl(assetKey, signedUrlDuration);
                         } catch (Exception e) {
-                            log.warn("Failed to sign asset URL for key '{}': {}", assetKey, e.getMessage());
+                            log.error("Failed to sign asset URL for key '{}' (assetId={}): {}", assetKey, assetId, e.getMessage());
+                            signedAssetUrl = null;
                         }
                     }
 

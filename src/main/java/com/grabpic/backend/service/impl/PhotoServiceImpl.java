@@ -2,9 +2,12 @@ package com.grabpic.backend.service.impl;
 
 import com.grabpic.backend.config.properties.GcpStorageProperties;
 import com.grabpic.backend.config.properties.StorageProperties;
+import com.grabpic.backend.dto.response.PhotoUrlResponseDto;
 import com.grabpic.backend.dto.response.UploadResponseDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
+import com.grabpic.backend.exception.ResourceNotFoundException;
+import com.grabpic.backend.exception.StorageSigningException;
 import com.grabpic.backend.repository.AssetRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
@@ -12,6 +15,7 @@ import com.grabpic.backend.service.PhotoService;
 import com.grabpic.backend.service.StorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +41,7 @@ public class PhotoServiceImpl implements PhotoService {
         validateEventOwnership(eventId, photographerId);
         List<AssetDetails> assets = assetRepository.findByEventId(eventId);
         return assets.stream()
+                .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
@@ -47,37 +52,66 @@ public class PhotoServiceImpl implements PhotoService {
         validateSubEventBelongsToEvent(subEventId, eventId, photographerId);
         List<AssetDetails> assets = assetRepository.findByEventIdAndSubEventId(eventId, subEventId);
         return assets.stream()
+                .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
 
     @Override
     public List<UploadResponseDto> getPhotosByPublicToken(String publicToken) {
-        UUID tokenUuid = UUID.fromString(publicToken);
+        UUID tokenUuid;
+        try {
+            tokenUuid = UUID.fromString(publicToken);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid public token format: " + publicToken);
+        }
+
         EventDetails event = eventRepository.findByPublicTokenAndIsActive(tokenUuid, true)
-                .orElseThrow(() -> new RuntimeException("Event not found or inactive for token: " + publicToken));
+                .orElseThrow(() -> new ResourceNotFoundException("Event not found or inactive for token: " + publicToken));
 
         List<AssetDetails> assets = assetRepository.findByEventId(event.getId());
         return assets.stream()
+                .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
 
     @Override
     public String getOriginalPhotoUrlByPublicToken(String publicToken, Long assetId) {
-        UUID tokenUuid = UUID.fromString(publicToken);
+        UUID tokenUuid;
+        try {
+            tokenUuid = UUID.fromString(publicToken);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid public token format: " + publicToken);
+        }
+
         EventDetails event = eventRepository.findByPublicTokenAndIsActive(tokenUuid, true)
-                .orElseThrow(() -> new RuntimeException("Event not found or inactive for token: " + publicToken));
+                .orElseThrow(() -> new ResourceNotFoundException("Event not found or inactive for token: " + publicToken));
 
         AssetDetails asset = assetRepository.findByIdAndEventId(assetId, event.getId())
-                .orElseThrow(() -> new RuntimeException("Photo not found with id: " + assetId + " under this event"));
+                .orElseThrow(() -> new ResourceNotFoundException("Photo not found with id: " + assetId + " under this event"));
 
         if (Boolean.TRUE.equals(asset.getIsDeleted())) {
-            throw new RuntimeException("Photo has been deleted: id=" + assetId);
+            throw new ResourceNotFoundException("Photo has been deleted: id=" + assetId);
+        }
+
+        if (asset.getAssetUrl() == null || asset.getAssetUrl().isBlank()) {
+            throw new ResourceNotFoundException("Original image not found for asset id: " + assetId);
         }
 
         Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
-        return storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+        try {
+            String signedUrl = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+            if (signedUrl == null) {
+                throw new StorageSigningException("Storage service returned null signed URL for assetId=" + assetId);
+            }
+            return signedUrl;
+        } catch (StorageSigningException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to generate signed original URL for assetId={}: {}", assetId, e.getMessage());
+            throw new StorageSigningException("Failed to generate signed URL for assetId=" + assetId + ": " + e.getMessage(), e);
+        }
     }
 
     @Override
@@ -85,14 +119,108 @@ public class PhotoServiceImpl implements PhotoService {
         validateEventOwnership(eventId, photographerId);
 
         AssetDetails asset = assetRepository.findByIdAndEventId(assetId, eventId)
-                .orElseThrow(() -> new RuntimeException("Photo not found with id: " + assetId + " under event id: " + eventId));
+                .orElseThrow(() -> new ResourceNotFoundException("Photo not found with id: " + assetId + " under event id: " + eventId));
 
         if (Boolean.TRUE.equals(asset.getIsDeleted())) {
-            throw new RuntimeException("Photo has been deleted: id=" + assetId);
+            throw new ResourceNotFoundException("Photo has been deleted: id=" + assetId);
+        }
+
+        if (asset.getAssetUrl() == null || asset.getAssetUrl().isBlank()) {
+            throw new ResourceNotFoundException("Original image not found for asset id: " + assetId);
         }
 
         Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
-        return storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+        try {
+            String signedUrl = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
+            if (signedUrl == null) {
+                throw new StorageSigningException("Storage service returned null signed URL for assetId=" + assetId);
+            }
+            return signedUrl;
+        } catch (StorageSigningException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to generate signed original URL for assetId={}: {}", assetId, e.getMessage());
+            throw new StorageSigningException("Failed to generate signed URL for assetId=" + assetId + ": " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public PhotoUrlResponseDto getPhotoUrlByPublicToken(String publicToken, Long assetId, String type) {
+        UUID tokenUuid;
+        try {
+            tokenUuid = UUID.fromString(publicToken);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid public token format: " + publicToken);
+        }
+
+        EventDetails event = eventRepository.findByPublicTokenAndIsActive(tokenUuid, true)
+                .orElseThrow(() -> new ResourceNotFoundException("Event not found or inactive for token: " + publicToken));
+
+        AssetDetails asset = assetRepository.findByIdAndEventId(assetId, event.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Photo not found with id: " + assetId + " under this event"));
+
+        if (Boolean.TRUE.equals(asset.getIsDeleted())) {
+            throw new ResourceNotFoundException("Photo has been deleted: id=" + assetId);
+        }
+
+        return generatePhotoUrlResponse(asset, type);
+    }
+
+    @Override
+    public PhotoUrlResponseDto getPhotoUrlByPhotographer(Long eventId, Long assetId, Long photographerId, String type) {
+        validateEventOwnership(eventId, photographerId);
+
+        AssetDetails asset = assetRepository.findByIdAndEventId(assetId, eventId)
+                .orElseThrow(() -> new ResourceNotFoundException("Photo not found with id: " + assetId + " under event id: " + eventId));
+
+        if (Boolean.TRUE.equals(asset.getIsDeleted())) {
+            throw new ResourceNotFoundException("Photo has been deleted: id=" + assetId);
+        }
+
+        return generatePhotoUrlResponse(asset, type);
+    }
+
+    private PhotoUrlResponseDto generatePhotoUrlResponse(AssetDetails asset, String type) {
+        if (type == null || (!type.equalsIgnoreCase("original") && !type.equalsIgnoreCase("thumbnail"))) {
+            throw new IllegalArgumentException("Invalid photo type: '" + type + "'. Allowed values are 'thumbnail' or 'original'");
+        }
+
+        String normalizedType = type.toLowerCase();
+        Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
+
+        String targetKey;
+        if ("original".equals(normalizedType)) {
+            targetKey = asset.getAssetUrl();
+            if (targetKey == null || targetKey.isBlank()) {
+                throw new ResourceNotFoundException("Original image not found for asset id: " + asset.getId());
+            }
+        } else {
+            targetKey = (asset.getThumbnailUrl() != null && !asset.getThumbnailUrl().isBlank())
+                    ? asset.getThumbnailUrl()
+                    : asset.getAssetUrl();
+            if (targetKey == null || targetKey.isBlank()) {
+                throw new ResourceNotFoundException("Thumbnail image not found for asset id: " + asset.getId());
+            }
+        }
+
+        String signedUrl;
+        try {
+            signedUrl = storageService.generateSignedUrl(targetKey, duration);
+            if (signedUrl == null) {
+                throw new StorageSigningException("Storage service returned null signed URL for assetId=" + asset.getId());
+            }
+        } catch (StorageSigningException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to generate signed {} URL for assetId={}: {}", normalizedType, asset.getId(), e.getMessage());
+            throw new StorageSigningException("Failed to generate signed URL for assetId=" + asset.getId() + ": " + e.getMessage(), e);
+        }
+
+        return PhotoUrlResponseDto.builder()
+                .assetId(asset.getId())
+                .url(signedUrl)
+                .type(normalizedType)
+                .build();
     }
 
     @Override
@@ -101,7 +229,7 @@ public class PhotoServiceImpl implements PhotoService {
         validateEventOwnership(eventId, photographerId);
 
         AssetDetails asset = assetRepository.findByIdAndEventId(assetId, eventId)
-                .orElseThrow(() -> new RuntimeException("Photo not found with id: " + assetId + " under event id: " + eventId));
+                .orElseThrow(() -> new ResourceNotFoundException("Photo not found with id: " + assetId + " under event id: " + eventId));
 
         // 1. Delete face embeddings from DB
         faceEmbeddingRepository.deleteByAssetId(asset.getId());
@@ -121,48 +249,46 @@ public class PhotoServiceImpl implements PhotoService {
 
     private EventDetails validateEventOwnership(Long eventId, Long photographerId) {
         EventDetails event = eventRepository.findById(eventId)
-                .orElseThrow(() -> new RuntimeException("Event not found with id: " + eventId));
+                .orElseThrow(() -> new ResourceNotFoundException("Event not found with id: " + eventId));
         if (!event.getPhotographerId().equals(photographerId)) {
-            throw new RuntimeException("Access denied: event does not belong to this photographer");
+            throw new AccessDeniedException("Access denied: event does not belong to this photographer");
         }
         return event;
     }
 
     private void validateSubEventBelongsToEvent(Long subEventId, Long eventId, Long photographerId) {
         EventDetails subEvent = eventRepository.findById(subEventId)
-                .orElseThrow(() -> new RuntimeException("Sub-event not found with id: " + subEventId));
+                .orElseThrow(() -> new ResourceNotFoundException("Sub-event not found with id: " + subEventId));
         if (!subEvent.getPhotographerId().equals(photographerId)) {
-            throw new RuntimeException("Access denied: sub-event does not belong to this photographer");
+            throw new AccessDeniedException("Access denied: sub-event does not belong to this photographer");
         }
         if (!eventId.equals(subEvent.getParentEventId())) {
-            throw new RuntimeException("Sub-event id=" + subEventId + " does not belong to event id=" + eventId);
+            throw new IllegalArgumentException("Sub-event id=" + subEventId + " does not belong to event id=" + eventId);
         }
     }
 
     private UploadResponseDto mapToUploadResponseDto(AssetDetails asset) {
         Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
 
-        String displayThumbnailUrl = asset.getThumbnailUrl();
-        if (storageProperties.isGenerateSignedUrlsForThumbnails() && displayThumbnailUrl != null) {
+        String displayThumbnailUrl = null;
+        if (storageProperties.isGenerateSignedUrlsForThumbnails() && asset.getThumbnailUrl() != null) {
             try {
-                String signed = storageService.generateSignedUrl(displayThumbnailUrl, duration);
-                if (signed != null) {
-                    displayThumbnailUrl = signed;
-                }
+                displayThumbnailUrl = storageService.generateSignedUrl(asset.getThumbnailUrl(), duration);
             } catch (Exception e) {
-                log.warn("Failed to generate signed URL for thumbnail key='{}': {}", asset.getThumbnailUrl(), e.getMessage());
+                log.error("Failed to generate signed URL for thumbnail (assetId={}, key='{}'): {}",
+                        asset.getId(), asset.getThumbnailUrl(), e.getMessage());
+                displayThumbnailUrl = null;
             }
         }
 
-        String displayAssetUrl = asset.getAssetUrl();
+        String displayAssetUrl = null;
         if (asset.getAssetUrl() != null) {
             try {
-                String signed = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
-                if (signed != null) {
-                    displayAssetUrl = signed;
-                }
+                displayAssetUrl = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
             } catch (Exception e) {
-                log.warn("Failed to generate signed URL for asset key='{}': {}", asset.getAssetUrl(), e.getMessage());
+                log.error("Failed to generate signed URL for asset (assetId={}, key='{}'): {}",
+                        asset.getId(), asset.getAssetUrl(), e.getMessage());
+                displayAssetUrl = null;
             }
         }
 

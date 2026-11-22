@@ -5,6 +5,7 @@ import com.grabpic.backend.service.SearchService;
 import com.grabpic.backend.util.FileValidationUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -33,7 +34,9 @@ public class PublicSearchController {
         }
 
         List<SearchResultDto> results = searchService.searchByFace(publicToken, selfieFile);
-        return ResponseEntity.ok(results);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore().mustRevalidate())
+                .body(results);
     }
 }
 

@@ -115,8 +115,8 @@ class SearchServiceTest {
     }
 
     @Test
-    @DisplayName("searchByFace should fallback gracefully if storage signing fails")
-    void testSearchByFace_StorageSigningFailure_FallsBackToRawKeys() {
+    @DisplayName("searchByFace sets URLs to null when storage signing fails (never returns raw keys)")
+    void testSearchByFace_StorageSigningFailure_SetsUrlsToNull() {
         when(eventRepository.findByPublicTokenAndIsActive(eq(publicToken), eq(true)))
                 .thenReturn(Optional.of(event));
 
@@ -139,8 +139,8 @@ class SearchServiceTest {
         assertEquals(1, results.size());
         SearchResultDto match = results.get(0);
         assertEquals(10L, match.getAssetId());
-        assertEquals("events/1/original/photo1.jpg", match.getAssetUrl());
-        assertEquals("events/1/thumbnail/thumb1.jpg", match.getThumbnailUrl());
+        assertNull(match.getAssetUrl());
+        assertNull(match.getThumbnailUrl());
     }
 
     @Test

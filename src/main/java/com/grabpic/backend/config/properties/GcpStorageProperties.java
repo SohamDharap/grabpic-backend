@@ -32,8 +32,8 @@ public class GcpStorageProperties {
     @Data
     public static class SignedUrlProperties {
         private boolean enabled = true;
-        private int durationMinutes = 15;
-        private int maxDurationMinutes = 60;
+        private int durationMinutes = 60;
+        private int maxDurationMinutes = 120;
         @NotBlank(message = "Signing service account must be configured for IAM-based signed URL generation")
         private String signingServiceAccount = "529807292953-compute@developer.gserviceaccount.com";
     }

@@ -2,9 +2,12 @@ package com.grabpic.backend.service;
 
 import com.grabpic.backend.config.properties.GcpStorageProperties;
 import com.grabpic.backend.config.properties.StorageProperties;
+import com.grabpic.backend.dto.response.PhotoUrlResponseDto;
 import com.grabpic.backend.dto.response.UploadResponseDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
+import com.grabpic.backend.exception.ResourceNotFoundException;
+import com.grabpic.backend.exception.StorageSigningException;
 import com.grabpic.backend.repository.AssetRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.time.Duration;
 import java.util.List;
@@ -52,12 +56,11 @@ class PhotoServiceTest {
     @BeforeEach
     void setUp() {
         gcpStorageProperties = new GcpStorageProperties();
-        gcpStorageProperties.getSignedUrl().setEnabled(true);
-        gcpStorageProperties.getSignedUrl().setDurationMinutes(15);
+        gcpStorageProperties.getSignedUrl().setDurationMinutes(60);
+        gcpStorageProperties.getSignedUrl().setMaxDurationMinutes(120);
 
         storageProperties = new StorageProperties();
         storageProperties.setGenerateSignedUrlsForThumbnails(true);
-        storageProperties.setGenerateOriginalSignedUrlOnDemand(false);
 
         photoService = new PhotoServiceImpl(
                 assetRepository,
@@ -70,8 +73,8 @@ class PhotoServiceTest {
     }
 
     @Test
-    @DisplayName("getPhotosByEvent returns signed URL for both thumbnail and asset")
-    void testGetPhotosByEvent_SignedAssetAndThumbnailUrls() {
+    @DisplayName("getPhotosByEvent returns mapped DTOs with signed URLs for authorized photographer")
+    void testGetPhotosByEvent_Success() {
         EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
 
@@ -85,67 +88,76 @@ class PhotoServiceTest {
         when(assetRepository.findByEventId(eventId)).thenReturn(List.of(asset));
 
         when(storageService.generateSignedUrl(eq("events/1/thumbnail/thumb.jpg"), any(Duration.class)))
-                .thenReturn("https://storage.googleapis.com/grabpic-media/events/1/thumbnail/thumb.jpg?sig=123");
+                .thenReturn("https://storage.googleapis.com/thumb-signed");
         when(storageService.generateSignedUrl(eq("events/1/original/photo.jpg"), any(Duration.class)))
-                .thenReturn("https://storage.googleapis.com/grabpic-media/events/1/original/photo.jpg?sig=456");
+                .thenReturn("https://storage.googleapis.com/photo-signed");
 
         List<UploadResponseDto> results = photoService.getPhotosByEvent(eventId, photographerId);
 
         assertEquals(1, results.size());
         UploadResponseDto dto = results.get(0);
-        assertEquals("https://storage.googleapis.com/grabpic-media/events/1/thumbnail/thumb.jpg?sig=123", dto.getThumbnailUrl());
-        assertEquals("https://storage.googleapis.com/grabpic-media/events/1/original/photo.jpg?sig=456", dto.getAssetUrl());
+        assertEquals(10L, dto.getAssetId());
+        assertEquals("https://storage.googleapis.com/photo-signed", dto.getAssetUrl());
+        assertEquals("https://storage.googleapis.com/thumb-signed", dto.getThumbnailUrl());
     }
 
     @Test
-    @DisplayName("getPhotosBySubEvent returns signed URL for both thumbnail and asset")
-    void testGetPhotosBySubEvent_SignedAssetAndThumbnailUrls() {
+    @DisplayName("getPhotosByEvent throws AccessDeniedException when photographer does not own the event")
+    void testGetPhotosByEvent_Unauthorized() {
         EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
-        EventDetails subEvent = EventDetails.builder().id(subEventId).parentEventId(eventId).photographerId(photographerId).isActive(true).build();
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
+
+        Long wrongPhotographerId = 999L;
+        assertThrows(AccessDeniedException.class,
+                () -> photoService.getPhotosByEvent(eventId, wrongPhotographerId));
+    }
+
+    @Test
+    @DisplayName("getPhotosBySubEvent returns mapped DTOs when sub-event is valid")
+    void testGetPhotosBySubEvent_Success() {
+        EventDetails parentEvent = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
+        EventDetails subEvent = EventDetails.builder().id(subEventId).parentEventId(eventId).photographerId(photographerId).isActive(true).build();
+
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(parentEvent));
         when(eventRepository.findById(subEventId)).thenReturn(Optional.of(subEvent));
 
         AssetDetails asset = AssetDetails.builder()
                 .id(20L)
                 .eventId(eventId)
                 .subEventId(subEventId)
-                .assetUrl("events/1/original/sub_photo.jpg")
-                .thumbnailUrl("events/1/thumbnail/sub_thumb.jpg")
-                .status("COMPLETED")
+                .assetUrl("events/1/sub/photo.jpg")
+                .thumbnailUrl("events/1/sub/thumb.jpg")
                 .build();
         when(assetRepository.findByEventIdAndSubEventId(eventId, subEventId)).thenReturn(List.of(asset));
 
-        when(storageService.generateSignedUrl(eq("events/1/thumbnail/sub_thumb.jpg"), any(Duration.class)))
-                .thenReturn("https://storage.googleapis.com/thumb-signed");
-        when(storageService.generateSignedUrl(eq("events/1/original/sub_photo.jpg"), any(Duration.class)))
-                .thenReturn("https://storage.googleapis.com/photo-signed");
+        when(storageService.generateSignedUrl(eq("events/1/sub/thumb.jpg"), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/sub-thumb-signed");
+        when(storageService.generateSignedUrl(eq("events/1/sub/photo.jpg"), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/sub-photo-signed");
 
         List<UploadResponseDto> results = photoService.getPhotosBySubEvent(eventId, subEventId, photographerId);
 
         assertEquals(1, results.size());
-        UploadResponseDto dto = results.get(0);
-        assertEquals("https://storage.googleapis.com/photo-signed", dto.getAssetUrl());
-        assertEquals("https://storage.googleapis.com/thumb-signed", dto.getThumbnailUrl());
+        assertEquals(20L, results.get(0).getAssetId());
     }
 
     @Test
-    @DisplayName("getPhotosByPublicToken returns signed URL for both thumbnail and asset")
-    void testGetPhotosByPublicToken_SignedAssetAndThumbnailUrls() {
+    @DisplayName("getPhotosByPublicToken returns mapped DTOs for valid publicToken")
+    void testGetPhotosByPublicToken_Success() {
         EventDetails event = EventDetails.builder().id(eventId).publicToken(publicToken).isActive(true).build();
         when(eventRepository.findByPublicTokenAndIsActive(publicToken, true)).thenReturn(Optional.of(event));
 
         AssetDetails asset = AssetDetails.builder()
                 .id(30L)
                 .eventId(eventId)
-                .assetUrl("events/1/original/guest_photo.jpg")
-                .thumbnailUrl("events/1/thumbnail/guest_thumb.jpg")
-                .status("COMPLETED")
+                .assetUrl("events/1/public/photo.jpg")
+                .thumbnailUrl("events/1/public/thumb.jpg")
                 .build();
         when(assetRepository.findByEventId(eventId)).thenReturn(List.of(asset));
 
-        when(storageService.generateSignedUrl(eq("events/1/thumbnail/guest_thumb.jpg"), any(Duration.class)))
+        when(storageService.generateSignedUrl(eq("events/1/public/thumb.jpg"), any(Duration.class)))
                 .thenReturn("https://storage.googleapis.com/guest-thumb-signed");
-        when(storageService.generateSignedUrl(eq("events/1/original/guest_photo.jpg"), any(Duration.class)))
+        when(storageService.generateSignedUrl(eq("events/1/public/photo.jpg"), any(Duration.class)))
                 .thenReturn("https://storage.googleapis.com/guest-photo-signed");
 
         List<UploadResponseDto> results = photoService.getPhotosByPublicToken(publicToken.toString());
@@ -157,8 +169,8 @@ class PhotoServiceTest {
     }
 
     @Test
-    @DisplayName("getPhotos gracefully falls back to raw keys if storage signing fails")
-    void testGetPhotos_StorageSigningFailure_FallsBack() {
+    @DisplayName("getPhotos sets URLs to null when storage signing fails (never returns raw keys)")
+    void testGetPhotos_StorageSigningFailure_SetsUrlsToNull() {
         EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
 
@@ -178,8 +190,152 @@ class PhotoServiceTest {
 
         assertEquals(1, results.size());
         UploadResponseDto dto = results.get(0);
-        assertEquals("events/1/original/photo.jpg", dto.getAssetUrl());
-        assertEquals("events/1/thumbnail/thumb.jpg", dto.getThumbnailUrl());
+        assertNull(dto.getAssetUrl());
+        assertNull(dto.getThumbnailUrl());
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPublicToken returns only requested signed URL for authorized public guest")
+    void testGetPhotoUrlByPublicToken_Success() {
+        EventDetails event = EventDetails.builder().id(eventId).publicToken(publicToken).isActive(true).build();
+        when(eventRepository.findByPublicTokenAndIsActive(publicToken, true)).thenReturn(Optional.of(event));
+
+        AssetDetails asset = AssetDetails.builder()
+                .id(50L)
+                .eventId(eventId)
+                .assetUrl("events/1/original/photo50.jpg")
+                .thumbnailUrl("events/1/thumbnail/thumb50.jpg")
+                .isDeleted(false)
+                .build();
+        when(assetRepository.findByIdAndEventId(50L, eventId)).thenReturn(Optional.of(asset));
+
+        when(storageService.generateSignedUrl(eq("events/1/thumbnail/thumb50.jpg"), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/thumb50-fresh");
+
+        PhotoUrlResponseDto response = photoService.getPhotoUrlByPublicToken(publicToken.toString(), 50L, "thumbnail");
+
+        assertNotNull(response);
+        assertEquals(50L, response.getAssetId());
+        assertEquals("thumbnail", response.getType());
+        assertEquals("https://storage.googleapis.com/thumb50-fresh", response.getUrl());
+
+        // Verify only thumbnail was signed, NOT original
+        verify(storageService, times(1)).generateSignedUrl(eq("events/1/thumbnail/thumb50.jpg"), any(Duration.class));
+        verify(storageService, never()).generateSignedUrl(eq("events/1/original/photo50.jpg"), any(Duration.class));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPublicToken throws ResourceNotFoundException for inactive or invalid token")
+    void testGetPhotoUrlByPublicToken_InvalidToken_ThrowsResourceNotFoundException() {
+        UUID randomToken = UUID.randomUUID();
+        when(eventRepository.findByPublicTokenAndIsActive(randomToken, true)).thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> photoService.getPhotoUrlByPublicToken(randomToken.toString(), 50L, "thumbnail"));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPublicToken throws IllegalArgumentException for malformed publicToken string")
+    void testGetPhotoUrlByPublicToken_MalformedToken_ThrowsIllegalArgumentException() {
+        assertThrows(IllegalArgumentException.class,
+                () -> photoService.getPhotoUrlByPublicToken("not-a-valid-uuid", 50L, "thumbnail"));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPublicToken rejects invalid type strictly")
+    void testGetPhotoUrlByPublicToken_InvalidType_ThrowsIllegalArgumentException() {
+        EventDetails event = EventDetails.builder().id(eventId).publicToken(publicToken).isActive(true).build();
+        when(eventRepository.findByPublicTokenAndIsActive(publicToken, true)).thenReturn(Optional.of(event));
+
+        AssetDetails asset = AssetDetails.builder()
+                .id(50L)
+                .eventId(eventId)
+                .assetUrl("events/1/original/photo50.jpg")
+                .isDeleted(false)
+                .build();
+        when(assetRepository.findByIdAndEventId(50L, eventId)).thenReturn(Optional.of(asset));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> photoService.getPhotoUrlByPublicToken(publicToken.toString(), 50L, "malicious_type"));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPublicToken rejects soft-deleted assets")
+    void testGetPhotoUrlByPublicToken_SoftDeletedAsset_ThrowsResourceNotFoundException() {
+        EventDetails event = EventDetails.builder().id(eventId).publicToken(publicToken).isActive(true).build();
+        when(eventRepository.findByPublicTokenAndIsActive(publicToken, true)).thenReturn(Optional.of(event));
+
+        AssetDetails asset = AssetDetails.builder()
+                .id(50L)
+                .eventId(eventId)
+                .assetUrl("events/1/original/photo50.jpg")
+                .isDeleted(true)
+                .build();
+        when(assetRepository.findByIdAndEventId(50L, eventId)).thenReturn(Optional.of(asset));
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> photoService.getPhotoUrlByPublicToken(publicToken.toString(), 50L, "thumbnail"));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPhotographer returns fresh signed URL for authorized photographer")
+    void testGetPhotoUrlByPhotographer_Success() {
+        EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
+
+        AssetDetails asset = AssetDetails.builder()
+                .id(60L)
+                .eventId(eventId)
+                .assetUrl("events/1/original/photo60.jpg")
+                .thumbnailUrl("events/1/thumbnail/thumb60.jpg")
+                .isDeleted(false)
+                .build();
+        when(assetRepository.findByIdAndEventId(60L, eventId)).thenReturn(Optional.of(asset));
+
+        when(storageService.generateSignedUrl(eq("events/1/thumbnail/thumb60.jpg"), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/thumb60-fresh");
+
+        PhotoUrlResponseDto response = photoService.getPhotoUrlByPhotographer(eventId, 60L, photographerId, "thumbnail");
+
+        assertNotNull(response);
+        assertEquals(60L, response.getAssetId());
+        assertEquals("https://storage.googleapis.com/thumb60-fresh", response.getUrl());
+        assertEquals("thumbnail", response.getType());
+    }
+
+    @Test
+    @DisplayName("getPhotoUrlByPhotographer throws AccessDeniedException for unauthorized photographer")
+    void testGetPhotoUrlByPhotographer_Unauthorized_ThrowsAccessDeniedException() {
+        Long differentPhotographerId = 999L;
+        EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
+
+        AccessDeniedException ex = assertThrows(AccessDeniedException.class,
+                () -> photoService.getPhotoUrlByPhotographer(eventId, 60L, differentPhotographerId, "thumbnail"));
+
+        assertTrue(ex.getMessage().contains("Access denied"));
+    }
+
+    @Test
+    @DisplayName("getPhotoUrl throws StorageSigningException when storageService fails")
+    void testGetPhotoUrl_SigningFailure_ThrowsStorageSigningException() {
+        EventDetails event = EventDetails.builder().id(eventId).photographerId(photographerId).isActive(true).build();
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(event));
+
+        AssetDetails asset = AssetDetails.builder()
+                .id(60L)
+                .eventId(eventId)
+                .assetUrl("events/1/original/photo60.jpg")
+                .thumbnailUrl("events/1/thumbnail/thumb60.jpg")
+                .isDeleted(false)
+                .build();
+        when(assetRepository.findByIdAndEventId(60L, eventId)).thenReturn(Optional.of(asset));
+
+        when(storageService.generateSignedUrl(eq("events/1/thumbnail/thumb60.jpg"), any(Duration.class)))
+                .thenThrow(new RuntimeException("GCP IAM signBlob unreachable"));
+
+        assertThrows(StorageSigningException.class,
+                () -> photoService.getPhotoUrlByPhotographer(eventId, 60L, photographerId, "thumbnail"));
     }
 
     @Test
