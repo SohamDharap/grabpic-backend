@@ -8,7 +8,9 @@ import com.grabpic.backend.dto.response.EventResponseDto;
 import com.grabpic.backend.dto.response.PublicEventDetailsDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
+import com.grabpic.backend.entity.EventPhotographer;
 import com.grabpic.backend.repository.AssetRepository;
+import com.grabpic.backend.repository.EventPhotographerRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
 import com.grabpic.backend.service.EventService;
@@ -19,7 +21,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -29,6 +33,7 @@ import java.util.stream.Collectors;
 public class EventServiceImpl implements EventService {
 
     private final EventRepository eventRepository;
+    private final EventPhotographerRepository eventPhotographerRepository;
     private final AssetRepository assetRepository;
     private final FaceEmbeddingRepository faceEmbeddingRepository;
     private final StorageService storageService;
@@ -55,9 +60,21 @@ public class EventServiceImpl implements EventService {
 
     @Override
     public List<EventResponseDto> getEventsByPhotographer(Long photographerId) {
-        return eventRepository
-                .findByPhotographerIdAndIsActiveAndParentEventIdIsNull(photographerId, true)
-                .stream()
+        Map<Long, EventDetails> eventsById = new LinkedHashMap<>();
+
+        for (EventDetails owned : eventRepository
+                .findByPhotographerIdAndIsActiveAndParentEventIdIsNull(photographerId, true)) {
+            eventsById.put(owned.getId(), owned);
+        }
+
+        for (EventPhotographer assignment : eventPhotographerRepository.findByPhotographerId(photographerId)) {
+            if (!eventsById.containsKey(assignment.getEventId())) {
+                eventRepository.findByIdAndIsActiveAndParentEventIdIsNull(assignment.getEventId(), true)
+                        .ifPresent(assigned -> eventsById.put(assigned.getId(), assigned));
+            }
+        }
+
+        return eventsById.values().stream()
                 .map(e -> mapToResponseDto(e, false))
                 .collect(Collectors.toList());
     }
@@ -86,9 +103,9 @@ public class EventServiceImpl implements EventService {
 
     @Override
     public EventResponseDto getEventById(Long eventId, Long photographerId) {
-        EventDetails event = findOwnedMainEvent(eventId, photographerId);
+        EventDetails event = findAccessibleMainEvent(eventId, photographerId);
         List<EventResponseDto> subEvents = eventRepository
-                .findByParentEventIdAndPhotographerIdAndIsActive(eventId, photographerId, true)
+                .findByParentEventIdAndIsActive(eventId, true)
                 .stream()
                 .map(e -> mapToResponseDto(e, false))
                 .collect(Collectors.toList());
@@ -136,7 +153,8 @@ public class EventServiceImpl implements EventService {
             log.warn("Prefix deletion for event {} had errors: {}", eventId, e.getMessage());
         }
 
-        // 4. Hard delete main event record
+        // 4. Clean up photographer assignments & hard delete main event record
+        eventPhotographerRepository.deleteByEventId(eventId);
         eventRepository.delete(event);
         log.info("Deleted main event id={} and all associated assets from storage and DB", eventId);
     }
@@ -145,7 +163,7 @@ public class EventServiceImpl implements EventService {
 
     @Override
     public EventResponseDto createSubEvent(Long parentEventId, CreateSubEventDto request, Long photographerId) {
-        EventDetails parent = findOwnedMainEvent(parentEventId, photographerId);
+        EventDetails parent = findAccessibleMainEvent(parentEventId, photographerId);
 
         if (parent.getParentEventId() != null) {
             throw new RuntimeException(
@@ -172,9 +190,9 @@ public class EventServiceImpl implements EventService {
 
     @Override
     public List<EventResponseDto> getSubEvents(Long parentEventId, Long photographerId) {
-        findOwnedMainEvent(parentEventId, photographerId);
+        findAccessibleMainEvent(parentEventId, photographerId);
         return eventRepository
-                .findByParentEventIdAndPhotographerIdAndIsActive(parentEventId, photographerId, true)
+                .findByParentEventIdAndIsActive(parentEventId, true)
                 .stream()
                 .map(e -> mapToResponseDto(e, false))
                 .collect(Collectors.toList());
@@ -182,8 +200,10 @@ public class EventServiceImpl implements EventService {
 
     @Override
     public EventResponseDto getSubEventById(Long parentEventId, Long subEventId, Long photographerId) {
-        findOwnedMainEvent(parentEventId, photographerId);
-        EventDetails subEvent = findOwnedSubEvent(subEventId, parentEventId, photographerId);
+        findAccessibleMainEvent(parentEventId, photographerId);
+        EventDetails subEvent = eventRepository.findByIdAndParentEventIdAndIsActive(subEventId, parentEventId, true)
+                .orElseThrow(() -> new RuntimeException(
+                        "Sub-event not found with id: " + subEventId + " under event: " + parentEventId));
         return mapToResponseDto(subEvent, false);
     }
 
@@ -215,6 +235,17 @@ public class EventServiceImpl implements EventService {
     }
 
     // ── Private helpers ──────────────────────────────────────────────────────
+
+    private EventDetails findAccessibleMainEvent(Long eventId, Long photographerId) {
+        EventDetails event = eventRepository.findByIdAndIsActiveAndParentEventIdIsNull(eventId, true)
+                .orElseThrow(() -> new RuntimeException("Event not found with id: " + eventId));
+        boolean isOwner = event.getPhotographerId().equals(photographerId);
+        boolean isAssigned = !isOwner && eventPhotographerRepository.existsByEventIdAndPhotographerId(eventId, photographerId);
+        if (!isOwner && !isAssigned) {
+            throw new RuntimeException("Event not found with id: " + eventId);
+        }
+        return event;
+    }
 
     private EventDetails findOwnedMainEvent(Long eventId, Long photographerId) {
         return eventRepository.findByIdAndPhotographerIdAndIsActive(eventId, photographerId, true)

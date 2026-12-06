@@ -9,6 +9,7 @@ import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.exception.ResourceNotFoundException;
 import com.grabpic.backend.exception.StorageSigningException;
 import com.grabpic.backend.repository.AssetRepository;
+import com.grabpic.backend.repository.EventPhotographerRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
 import com.grabpic.backend.service.impl.PhotoServiceImpl;
@@ -39,6 +40,9 @@ class PhotoServiceTest {
     private EventRepository eventRepository;
 
     @Mock
+    private EventPhotographerRepository eventPhotographerRepository;
+
+    @Mock
     private FaceEmbeddingRepository faceEmbeddingRepository;
 
     @Mock
@@ -65,6 +69,7 @@ class PhotoServiceTest {
         photoService = new PhotoServiceImpl(
                 assetRepository,
                 eventRepository,
+                eventPhotographerRepository,
                 faceEmbeddingRepository,
                 storageService,
                 gcpStorageProperties,

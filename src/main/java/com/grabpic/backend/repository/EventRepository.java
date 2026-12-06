@@ -16,6 +16,18 @@ public interface EventRepository extends JpaRepository<EventDetails, Long> {
     /** Returns only top-level (non-sub) events for a photographer. */
     List<EventDetails> findByPhotographerIdAndIsActiveAndParentEventIdIsNull(Long photographerId, Boolean isActive);
 
+    /** Returns all active top-level (non-sub) events across all photographers (for Admin). */
+    List<EventDetails> findByIsActiveAndParentEventIdIsNull(Boolean isActive);
+
+    /** Finds an active top-level event by ID. */
+    Optional<EventDetails> findByIdAndIsActiveAndParentEventIdIsNull(Long id, Boolean isActive);
+
+    /** Returns all active sub-events under a parent event (regardless of which assigned photographer created them). */
+    List<EventDetails> findByParentEventIdAndIsActive(Long parentEventId, Boolean isActive);
+
+    /** Finds an active sub-event by ID and parent event ID. */
+    Optional<EventDetails> findByIdAndParentEventIdAndIsActive(Long id, Long parentEventId, Boolean isActive);
+
     List<EventDetails> findByPhotographerIdAndIsActive(Long photographerId, Boolean isActive);
 
     Optional<EventDetails> findByPublicTokenAndIsActive(UUID publicToken, Boolean isActive);

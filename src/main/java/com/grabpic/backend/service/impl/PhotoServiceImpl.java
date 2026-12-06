@@ -9,6 +9,7 @@ import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.exception.ResourceNotFoundException;
 import com.grabpic.backend.exception.StorageSigningException;
 import com.grabpic.backend.repository.AssetRepository;
+import com.grabpic.backend.repository.EventPhotographerRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
 import com.grabpic.backend.service.PhotoService;
@@ -31,6 +32,7 @@ public class PhotoServiceImpl implements PhotoService {
 
     private final AssetRepository assetRepository;
     private final EventRepository eventRepository;
+    private final EventPhotographerRepository eventPhotographerRepository;
     private final FaceEmbeddingRepository faceEmbeddingRepository;
     private final StorageService storageService;
     private final GcpStorageProperties gcpStorageProperties;
@@ -256,7 +258,9 @@ public class PhotoServiceImpl implements PhotoService {
     private EventDetails validateEventOwnership(Long eventId, Long photographerId) {
         EventDetails event = eventRepository.findById(eventId)
                 .orElseThrow(() -> new ResourceNotFoundException("Event not found with id: " + eventId));
-        if (!event.getPhotographerId().equals(photographerId)) {
+        boolean isOwner = event.getPhotographerId().equals(photographerId);
+        boolean isAssigned = !isOwner && eventPhotographerRepository.existsByEventIdAndPhotographerId(eventId, photographerId);
+        if (!isOwner && !isAssigned) {
             throw new AccessDeniedException("Access denied: event does not belong to this photographer");
         }
         return event;
@@ -265,9 +269,6 @@ public class PhotoServiceImpl implements PhotoService {
     private void validateSubEventBelongsToEvent(Long subEventId, Long eventId, Long photographerId) {
         EventDetails subEvent = eventRepository.findById(subEventId)
                 .orElseThrow(() -> new ResourceNotFoundException("Sub-event not found with id: " + subEventId));
-        if (!subEvent.getPhotographerId().equals(photographerId)) {
-            throw new AccessDeniedException("Access denied: sub-event does not belong to this photographer");
-        }
         if (!eventId.equals(subEvent.getParentEventId())) {
             throw new IllegalArgumentException("Sub-event id=" + subEventId + " does not belong to event id=" + eventId);
         }

@@ -14,6 +14,7 @@ import com.grabpic.backend.dto.response.UploadResponseDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.repository.AssetRepository;
+import com.grabpic.backend.repository.EventPhotographerRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
 import com.grabpic.backend.service.StorageService.StorageObjectInfo;
@@ -42,6 +43,9 @@ class UploadServiceTest {
 
     @Mock
     private EventRepository eventRepository;
+
+    @Mock
+    private EventPhotographerRepository eventPhotographerRepository;
 
     @Mock
     private AssetRepository assetRepository;
@@ -91,6 +95,7 @@ class UploadServiceTest {
 
         uploadService = new UploadServiceImpl(
                 eventRepository,
+                eventPhotographerRepository,
                 assetRepository,
                 asyncFaceProcessingService,
                 storageService,
