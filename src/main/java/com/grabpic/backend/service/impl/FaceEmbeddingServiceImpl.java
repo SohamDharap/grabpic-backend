@@ -110,6 +110,10 @@ public class FaceEmbeddingServiceImpl implements FaceEmbeddingService {
         if (faces == null || faces.isEmpty()) {
             throw new FaceEmbeddingException.NoFaceDetectedException("No face detected in the image");
         }
+        if (faces.size() > 1) {
+            throw new FaceEmbeddingException.MultipleFacesDetectedException(
+                    "Multiple faces detected (" + faces.size() + "). Please upload or capture a selfie with only one face.");
+        }
         return faces.get(0).getEmbedding();
     }
 

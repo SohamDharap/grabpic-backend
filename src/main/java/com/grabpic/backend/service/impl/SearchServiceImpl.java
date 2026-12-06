@@ -8,6 +8,7 @@ import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.exception.FaceEmbeddingException;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
+import com.grabpic.backend.security.JwtUtil;
 import com.grabpic.backend.service.FaceEmbeddingService;
 import com.grabpic.backend.service.SearchService;
 import com.grabpic.backend.service.StorageService;
@@ -34,6 +35,7 @@ public class SearchServiceImpl implements SearchService {
     private final StorageService storageService;
     private final GcpStorageProperties gcpStorageProperties;
     private final StorageProperties storageProperties;
+    private final JwtUtil jwtUtil;
 
     @Override
     public List<SearchResultDto> searchByFace(String publicToken, MultipartFile selfieFile) {
@@ -114,7 +116,8 @@ public class SearchServiceImpl implements SearchService {
                     }
                 }
 
-                searchResults.add(new SearchResultDto(assetId, signedAssetUrl, signedThumbnailUrl, similarity));
+                String accessToken = jwtUtil.generatePublicAssetAccessToken(publicToken, assetId);
+                searchResults.add(new SearchResultDto(assetId, signedAssetUrl, signedThumbnailUrl, similarity, accessToken));
             }
 
             log.info("Found {} total matching photos for event {} (returning {} for page={}, size={})",
@@ -124,7 +127,10 @@ public class SearchServiceImpl implements SearchService {
 
         } catch (FaceEmbeddingException.NoFaceDetectedException e) {
             log.warn("No face detected in selfie image");
-            throw new RuntimeException("No face detected in the selfie. Please upload an image with a clearly visible face.");
+            throw new IllegalArgumentException("No face detected in the selfie. Please upload an image with a clearly visible face.");
+        } catch (FaceEmbeddingException.MultipleFacesDetectedException e) {
+            log.warn("Multiple faces detected in selfie image: {}", e.getMessage());
+            throw new IllegalArgumentException("Multiple faces detected in your selfie. Please upload or capture a photo with only one face.");
         } catch (FaceEmbeddingException.ServiceUnavailableException e) {
             log.error("Face embedding service unavailable during search: {}", e.getMessage());
             throw new RuntimeException("Face detection service is temporarily unavailable. Please try again later.");

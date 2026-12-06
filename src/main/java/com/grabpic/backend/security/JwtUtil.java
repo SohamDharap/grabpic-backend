@@ -70,6 +70,39 @@ public class JwtUtil {
         }
     }
 
+    private static final long PUBLIC_ASSET_TOKEN_EXPIRATION_MS = 24 * 60 * 60 * 1000L; // 24 hours
+    private static final String PUBLIC_ASSET_SUBJECT = "public-asset-access";
+
+    public String generatePublicAssetAccessToken(String publicToken, Long assetId) {
+        return Jwts.builder()
+                .setSubject(PUBLIC_ASSET_SUBJECT)
+                .claim("publicToken", publicToken)
+                .claim("assetId", assetId)
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + PUBLIC_ASSET_TOKEN_EXPIRATION_MS))
+                .signWith(getSigningKey(), SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    public boolean validatePublicAssetAccessToken(String token, String publicToken, Long assetId) {
+        if (token == null || token.isBlank() || publicToken == null || assetId == null) {
+            return false;
+        }
+        try {
+            Claims claims = parseClaims(token);
+            if (!PUBLIC_ASSET_SUBJECT.equals(claims.getSubject())) {
+                return false;
+            }
+            String tokenPublicToken = claims.get("publicToken", String.class);
+            Number tokenAssetId = claims.get("assetId", Number.class);
+            return publicToken.equals(tokenPublicToken)
+                    && tokenAssetId != null
+                    && assetId.equals(tokenAssetId.longValue());
+        } catch (JwtException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     private Claims parseClaims(String token) {
         return Jwts.parserBuilder()
                 .setSigningKey(getSigningKey())

@@ -5,6 +5,7 @@ import com.grabpic.backend.filter.RequestLoggingFilter;
 import com.grabpic.backend.security.JwtFilter;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
@@ -34,6 +35,9 @@ public class SecurityConfig {
     @Autowired
     private JwtFilter jwtFilter;
 
+    @Value("${app.cors.allowed-origins:https://grabpic.duckdns.org,http://localhost:3000}")
+    private List<String> allowedOrigins;
+
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
 
@@ -61,7 +65,7 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/actuator/info").permitAll()
                         .requestMatchers("/hello").permitAll()
-                        .requestMatchers("/api/system/status").permitAll()
+                        .requestMatchers("/api/system/status").hasRole("ADMIN")
 
                         // Admin endpoints
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
@@ -91,8 +95,8 @@ public class SecurityConfig {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        // Allow requests from ALL origins
-        configuration.setAllowedOriginPatterns(List.of("*"));
+        // Allow requests from configured origins only
+        configuration.setAllowedOrigins(allowedOrigins);
 
         // Allow all common HTTP methods
         configuration.setAllowedMethods(

@@ -3,11 +3,13 @@ package com.grabpic.backend.controller;
 import com.grabpic.backend.dto.response.ApiResponseDto;
 import com.grabpic.backend.dto.response.PhotoUrlResponseDto;
 import com.grabpic.backend.dto.response.UploadResponseDto;
+import com.grabpic.backend.security.JwtUtil;
 import com.grabpic.backend.service.PhotoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.Map;
 public class PhotoController {
 
     private final PhotoService photoService;
+    private final JwtUtil jwtUtil;
 
     /**
      * Get all photos for a main event.
@@ -53,28 +56,19 @@ public class PhotoController {
     }
 
     /**
-     * Public endpoint to view photos for an event by public UUID token.
-     */
-    @GetMapping("/api/public/event/{publicToken}/photos")
-    public ResponseEntity<List<UploadResponseDto>> getPhotosByPublicToken(
-            @PathVariable String publicToken) {
-
-        log.info("Public fetch photos for event public token: {}", publicToken);
-        List<UploadResponseDto> photos = photoService.getPhotosByPublicToken(publicToken);
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore().mustRevalidate())
-                .body(photos);
-    }
-
-    /**
-     * Public endpoint to refresh a signed URL for a specific asset (thumbnail or original).
-     * Avoids repeating expensive operations like face search.
+     * Public endpoint to refresh a signed URL for a matched asset (thumbnail or original).
+     * Requires a valid HMAC-signed access token issued by face search to prevent assetId enumeration.
      */
     @GetMapping("/api/public/event/{publicToken}/photos/{assetId}/url")
     public ResponseEntity<PhotoUrlResponseDto> getPublicPhotoUrl(
             @PathVariable String publicToken,
             @PathVariable Long assetId,
-            @RequestParam(value = "type", defaultValue = "thumbnail") String type) {
+            @RequestParam(value = "type", defaultValue = "thumbnail") String type,
+            @RequestParam(value = "token") String accessToken) {
+
+        if (!jwtUtil.validatePublicAssetAccessToken(accessToken, publicToken, assetId)) {
+            throw new AccessDeniedException("Invalid or expired photo access token");
+        }
 
         log.info("Public refreshing signed URL for token: {}, assetId: {}, type: {}", publicToken, assetId, type);
         PhotoUrlResponseDto response = photoService.getPhotoUrlByPublicToken(publicToken, assetId, type);
@@ -107,7 +101,12 @@ public class PhotoController {
     @GetMapping("/api/public/event/{publicToken}/photos/{assetId}/original-url")
     public ResponseEntity<Map<String, String>> getPublicOriginalUrl(
             @PathVariable String publicToken,
-            @PathVariable Long assetId) {
+            @PathVariable Long assetId,
+            @RequestParam(value = "token") String accessToken) {
+
+        if (!jwtUtil.validatePublicAssetAccessToken(accessToken, publicToken, assetId)) {
+            throw new AccessDeniedException("Invalid or expired photo access token");
+        }
 
         log.info("Requesting original signed URL for public token: {}, assetId: {}", publicToken, assetId);
         String signedUrl = photoService.getOriginalPhotoUrlByPublicToken(publicToken, assetId);

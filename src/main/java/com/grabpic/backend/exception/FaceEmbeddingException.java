@@ -25,6 +25,12 @@ public class FaceEmbeddingException extends RuntimeException {
             super(message);
         }
     }
+
+    public static class MultipleFacesDetectedException extends FaceEmbeddingException {
+        public MultipleFacesDetectedException(String message) {
+            super(message);
+        }
+    }
     
     public static class InvalidImageException extends FaceEmbeddingException {
         public InvalidImageException(String message) {

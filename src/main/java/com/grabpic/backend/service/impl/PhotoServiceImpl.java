@@ -23,12 +23,21 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class PhotoServiceImpl implements PhotoService {
+
+    private static final ExecutorService SIGNING_EXECUTOR = Executors.newFixedThreadPool(16, r -> {
+        Thread t = new Thread(r, "gcs-url-signer");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final AssetRepository assetRepository;
     private final EventRepository eventRepository;
@@ -41,24 +50,22 @@ public class PhotoServiceImpl implements PhotoService {
     @Override
     public List<UploadResponseDto> getPhotosByEvent(Long eventId, Long photographerId) {
         validateEventOwnership(eventId, photographerId);
-        List<AssetDetails> assets = assetRepository.findByEventId(eventId);
-        return assets.stream()
+        List<AssetDetails> assets = assetRepository.findByEventId(eventId).stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
-                .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
+        return mapAssetsConcurrently(assets);
     }
 
     @Override
     public List<UploadResponseDto> getPhotosBySubEvent(Long eventId, Long subEventId, Long photographerId) {
         validateEventOwnership(eventId, photographerId);
         validateSubEventBelongsToEvent(subEventId, eventId, photographerId);
-        List<AssetDetails> assets = assetRepository.findByEventIdAndSubEventId(eventId, subEventId);
-        return assets.stream()
+        List<AssetDetails> assets = assetRepository.findByEventIdAndSubEventId(eventId, subEventId).stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
-                .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
+        return mapAssetsConcurrently(assets);
     }
 
     @Override
@@ -73,12 +80,11 @@ public class PhotoServiceImpl implements PhotoService {
         EventDetails event = eventRepository.findByPublicTokenAndIsActive(tokenUuid, true)
                 .orElseThrow(() -> new ResourceNotFoundException("Event not found or inactive for token: " + publicToken));
 
-        List<AssetDetails> assets = assetRepository.findByEventId(event.getId());
-        return assets.stream()
+        List<AssetDetails> assets = assetRepository.findByEventId(event.getId()).stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
                 .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
-                .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
+        return mapAssetsConcurrently(assets);
     }
 
     @Override
@@ -274,6 +280,18 @@ public class PhotoServiceImpl implements PhotoService {
         }
     }
 
+    private List<UploadResponseDto> mapAssetsConcurrently(List<AssetDetails> assets) {
+        if (assets.size() <= 1) {
+            return assets.stream().map(this::mapToUploadResponseDto).collect(Collectors.toList());
+        }
+        List<CompletableFuture<UploadResponseDto>> futures = assets.stream()
+                .map(asset -> CompletableFuture.supplyAsync(() -> mapToUploadResponseDto(asset), SIGNING_EXECUTOR))
+                .collect(Collectors.toList());
+        return futures.stream()
+                .map(CompletableFuture::join)
+                .collect(Collectors.toList());
+    }
+
     private UploadResponseDto mapToUploadResponseDto(AssetDetails asset) {
         Duration duration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
 
@@ -289,7 +307,9 @@ public class PhotoServiceImpl implements PhotoService {
         }
 
         String displayAssetUrl = null;
-        if (asset.getAssetUrl() != null) {
+        boolean shouldSignOriginal = !storageProperties.isGenerateOriginalSignedUrlOnDemand()
+                || displayThumbnailUrl == null;
+        if (shouldSignOriginal && asset.getAssetUrl() != null) {
             try {
                 displayAssetUrl = storageService.generateSignedUrl(asset.getAssetUrl(), duration);
             } catch (Exception e) {

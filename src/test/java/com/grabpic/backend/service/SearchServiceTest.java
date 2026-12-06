@@ -7,6 +7,7 @@ import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.exception.FaceEmbeddingException;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
+import com.grabpic.backend.security.JwtUtil;
 import com.grabpic.backend.service.impl.SearchServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +42,9 @@ class SearchServiceTest {
     @Mock
     private StorageService storageService;
 
+    @Mock
+    private JwtUtil jwtUtil;
+
     private GcpStorageProperties gcpStorageProperties;
     private StorageProperties storageProperties;
     private SearchServiceImpl searchService;
@@ -63,8 +67,12 @@ class SearchServiceTest {
                 faceEmbeddingService,
                 storageService,
                 gcpStorageProperties,
-                storageProperties
+                storageProperties,
+                jwtUtil
         );
+
+        lenient().when(jwtUtil.generatePublicAssetAccessToken(anyString(), anyLong()))
+                .thenReturn("mock-public-asset-token");
 
         event = new EventDetails();
         event.setId(1L);
@@ -159,6 +167,24 @@ class SearchServiceTest {
                 () -> searchService.searchByFace(publicToken.toString(), selfie));
 
         assertTrue(ex.getMessage().contains("No face detected in the selfie"));
+    }
+
+    @Test
+    @DisplayName("searchByFace rejects selfie containing multiple faces")
+    void testSearchByFace_MultipleFacesDetected() {
+        when(eventRepository.findByPublicTokenAndIsActive(eq(publicToken), eq(true)))
+                .thenReturn(Optional.of(event));
+
+        MockMultipartFile selfie = new MockMultipartFile(
+                "selfie", "group.jpg", "image/jpeg", new byte[]{1, 2, 3});
+
+        when(faceEmbeddingService.getEmbedding(any()))
+                .thenThrow(new FaceEmbeddingException.MultipleFacesDetectedException("Multiple faces detected (2)"));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> searchService.searchByFace(publicToken.toString(), selfie));
+
+        assertTrue(ex.getMessage().contains("only one face"));
     }
 
     @Test
