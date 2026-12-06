@@ -17,6 +17,7 @@ import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -169,6 +170,79 @@ public class GcsStorageService implements StorageService {
         } catch (Exception e) {
             log.error("Failed to generate V4 signed URL for key='{}': {}", objectKey, e.getMessage());
             throw new RuntimeException("Failed to generate signed URL for key: " + objectKey, e);
+        }
+    }
+
+    @Override
+    public String generateSignedUploadUrl(String objectKey, String contentType, Duration duration) {
+        if (!storageProperties.getSignedUrl().isEnabled()) {
+            log.warn("Signed URL generation is disabled in configuration.");
+            throw new IllegalStateException("Signed URL generation is disabled");
+        }
+        if (objectKey == null || objectKey.isBlank()) {
+            throw new IllegalArgumentException("GCS objectKey cannot be null or blank");
+        }
+        if (contentType == null || contentType.isBlank()) {
+            throw new IllegalArgumentException("contentType cannot be null or blank for signed PUT URL");
+        }
+
+        int maxDurationMinutes = storageProperties.getSignedUrl().getMaxDurationMinutes();
+        long requestedMinutes = (duration != null && !duration.isNegative())
+                ? duration.toMinutes()
+                : storageProperties.getSignedUrl().getDurationMinutes();
+
+        long effectiveMinutes = Math.min(Math.max(1, requestedMinutes), maxDurationMinutes);
+        String bucketName = storageProperties.getBucket();
+
+        BlobInfo blobInfo = BlobInfo.newBuilder(bucketName, objectKey)
+                .setContentType(contentType)
+                .build();
+
+        try {
+            Storage.SignUrlOption[] signOptions;
+            if (this.serviceAccountSigner != null) {
+                signOptions = new Storage.SignUrlOption[]{
+                        Storage.SignUrlOption.httpMethod(HttpMethod.PUT),
+                        Storage.SignUrlOption.withV4Signature(),
+                        Storage.SignUrlOption.withContentType(),
+                        Storage.SignUrlOption.signWith(this.serviceAccountSigner)
+                };
+            } else {
+                signOptions = new Storage.SignUrlOption[]{
+                        Storage.SignUrlOption.httpMethod(HttpMethod.PUT),
+                        Storage.SignUrlOption.withV4Signature(),
+                        Storage.SignUrlOption.withContentType()
+                };
+            }
+
+            URL signedUrl = storage.signUrl(blobInfo, effectiveMinutes, TimeUnit.MINUTES, signOptions);
+            String urlString = signedUrl.toString();
+
+            log.debug("Generated V4 Signed PUT URL for key='{}', contentType='{}', expires in {} minutes",
+                    objectKey, contentType, effectiveMinutes);
+            return urlString;
+        } catch (Exception e) {
+            log.error("Failed to generate V4 signed PUT URL for key='{}': {}", objectKey, e.getMessage());
+            throw new RuntimeException("Failed to generate signed upload URL for key: " + objectKey, e);
+        }
+    }
+
+    @Override
+    public Optional<StorageObjectInfo> getObjectInfo(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Blob blob = storage.get(storageProperties.getBucket(), objectKey,
+                    Storage.BlobGetOption.fields(Storage.BlobField.SIZE, Storage.BlobField.CONTENT_TYPE));
+            if (blob == null || !blob.exists()) {
+                return Optional.empty();
+            }
+            long size = blob.getSize() != null ? blob.getSize() : 0L;
+            return Optional.of(new StorageObjectInfo(size, blob.getContentType()));
+        } catch (StorageException e) {
+            log.warn("Error fetching object metadata from GCS for key='{}': {}", objectKey, e.getMessage());
+            return Optional.empty();
         }
     }
 

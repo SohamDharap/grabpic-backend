@@ -42,6 +42,7 @@ public class PhotoServiceImpl implements PhotoService {
         List<AssetDetails> assets = assetRepository.findByEventId(eventId);
         return assets.stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
+                .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
@@ -53,6 +54,7 @@ public class PhotoServiceImpl implements PhotoService {
         List<AssetDetails> assets = assetRepository.findByEventIdAndSubEventId(eventId, subEventId);
         return assets.stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
+                .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
@@ -72,6 +74,7 @@ public class PhotoServiceImpl implements PhotoService {
         List<AssetDetails> assets = assetRepository.findByEventId(event.getId());
         return assets.stream()
                 .filter(asset -> !Boolean.TRUE.equals(asset.getIsDeleted()))
+                .filter(asset -> !"PENDING_UPLOAD".equals(asset.getStatus()))
                 .map(this::mapToUploadResponseDto)
                 .collect(Collectors.toList());
     }
@@ -181,6 +184,9 @@ public class PhotoServiceImpl implements PhotoService {
     }
 
     private PhotoUrlResponseDto generatePhotoUrlResponse(AssetDetails asset, String type) {
+        if ("PENDING_UPLOAD".equals(asset.getStatus())) {
+            throw new ResourceNotFoundException("Photo has not been uploaded yet: id=" + asset.getId());
+        }
         if (type == null || (!type.equalsIgnoreCase("original") && !type.equalsIgnoreCase("thumbnail"))) {
             throw new IllegalArgumentException("Invalid photo type: '" + type + "'. Allowed values are 'thumbnail' or 'original'");
         }

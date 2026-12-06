@@ -3,15 +3,20 @@ package com.grabpic.backend.service;
 import com.grabpic.backend.config.properties.GcpStorageProperties;
 import com.grabpic.backend.config.properties.StorageProperties;
 import com.grabpic.backend.config.properties.UploadProperties;
+import com.grabpic.backend.dto.request.CompleteUploadRequestDto;
+import com.grabpic.backend.dto.request.PresignUploadRequestDto;
+import com.grabpic.backend.dto.request.PresignUploadRequestDto.FileMetadata;
 import com.grabpic.backend.dto.response.BulkUploadResponseDto;
 import com.grabpic.backend.dto.response.EmbeddingResponseDto;
 import com.grabpic.backend.dto.response.FaceEmbeddingDto;
+import com.grabpic.backend.dto.response.PresignUploadResponseDto;
 import com.grabpic.backend.dto.response.UploadResponseDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.repository.AssetRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
+import com.grabpic.backend.service.StorageService.StorageObjectInfo;
 import com.grabpic.backend.service.impl.AsyncFaceProcessingServiceImpl;
 import com.grabpic.backend.service.impl.UploadServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,9 +26,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -88,7 +94,6 @@ class UploadServiceTest {
                 assetRepository,
                 asyncFaceProcessingService,
                 storageService,
-                thumbnailService,
                 gcpStorageProperties,
                 uploadProperties,
                 storageProperties
@@ -98,7 +103,9 @@ class UploadServiceTest {
                 assetRepository,
                 faceEmbeddingRepository,
                 faceEmbeddingService,
-                storageService
+                storageService,
+                thumbnailService,
+                gcpStorageProperties
         );
 
         testEvent = EventDetails.builder()
@@ -109,53 +116,47 @@ class UploadServiceTest {
     }
 
     @Test
-    @DisplayName("Bulk upload uploads original and thumbnail to GCS, sets status UPLOADED, and triggers async processing with objectKey")
-    void testUploadImages_Success() throws Exception {
+    @DisplayName("presignUploads creates PENDING_UPLOAD asset and returns signed PUT URL")
+    void testPresignUploads_Success() {
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
-        when(assetRepository.findFirstByEventIdAndContentHashAndIsDeleted(eq(eventId), anyString(), eq(false)))
+        when(assetRepository.findFirstByEventIdAndContentHashAndIsDeleted(eq(eventId), eq("abc123def456"), eq(false)))
                 .thenReturn(Optional.empty());
+        when(storageService.generateSignedUploadUrl(anyString(), eq("image/jpeg"), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/test-bucket/events/1/original/photo.jpg?X-Goog-Signature=put");
 
-        when(storageService.upload(anyString(), any(byte[].class), anyString()))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(assetRepository.save(any(AssetDetails.class))).thenAnswer(invocation -> {
+            AssetDetails arg = invocation.getArgument(0);
+            arg.setId(501L);
+            return arg;
+        });
 
-        when(thumbnailService.generateThumbnail(any(byte[].class), anyString()))
-                .thenReturn("fake-thumb-bytes".getBytes());
-
-        AssetDetails mockSavedAsset = AssetDetails.builder()
-                .id(501L)
-                .eventId(eventId)
-                .photographerId(photographerId)
-                .status("UPLOADED")
-                .originalFilename("photo.jpg")
-                .assetUrl("events/1/original/12345_hash_photo.jpg")
-                .thumbnailUrl("events/1/thumbnail/12345_hash_photo.jpg")
+        PresignUploadRequestDto request = PresignUploadRequestDto.builder()
+                .files(List.of(FileMetadata.builder()
+                        .filename("photo.jpg")
+                        .contentType("image/jpeg")
+                        .size(1024L)
+                        .contentHash("abc123def456")
+                        .build()))
                 .build();
 
-        when(assetRepository.save(any(AssetDetails.class))).thenReturn(mockSavedAsset);
+        PresignUploadResponseDto response = uploadService.presignUploads(eventId, request, photographerId);
 
-        MockMultipartFile file = new MockMultipartFile("files", "photo.jpg", "image/jpeg", "fake-image-content".getBytes());
+        assertEquals(1, response.getTotalRequested());
+        assertEquals(1, response.getReadyCount());
+        assertEquals(0, response.getDuplicateCount());
+        assertEquals(0, response.getRejectedCount());
 
-        BulkUploadResponseDto response = uploadService.uploadImages(eventId, null, List.of(file), photographerId);
-
-        assertNotNull(response);
-        assertEquals(1, response.getTotalFiles());
-        assertEquals(1, response.getSuccessCount());
-
-        UploadResponseDto result = response.getResults().get(0);
-        assertEquals("UPLOADED", result.getStatus());
-        assertEquals(501L, result.getAssetId());
-
-        // Verify storageService was called for original and thumbnail
-        verify(storageService, times(2)).upload(anyString(), any(byte[].class), anyString());
-
-        // Verify async processing was triggered with objectKey string
-        verify(asyncFaceProcessingService, times(1))
-                .processAssetFaceEmbeddings(eq(501L), anyString());
+        PresignUploadResponseDto.PresignedUploadItemDto item = response.getItems().get(0);
+        assertEquals(501L, item.getAssetId());
+        assertEquals("PENDING_UPLOAD", item.getStatus());
+        assertFalse(item.isDuplicate());
+        assertTrue(item.getUploadUrl().contains("X-Goog-Signature=put"));
+        assertTrue(item.getObjectKey().startsWith("events/1/original/"));
     }
 
     @Test
-    @DisplayName("Duplicate image upload returns existing asset status and skips storage upload")
-    void testUploadImages_DuplicateFile() {
+    @DisplayName("presignUploads detects duplicate contentHash and skips PUT URL generation")
+    void testPresignUploads_DuplicateHash() {
         when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
 
         AssetDetails existingAsset = AssetDetails.builder()
@@ -163,52 +164,131 @@ class UploadServiceTest {
                 .eventId(eventId)
                 .photographerId(photographerId)
                 .assetUrl("events/1/original/existing.jpg")
-                .thumbnailUrl("events/1/thumbnail/existing.jpg")
-                .size(100L)
+                .contentType("image/jpeg")
                 .status("COMPLETED")
                 .build();
 
-        when(assetRepository.findFirstByEventIdAndContentHashAndIsDeleted(eq(eventId), anyString(), eq(false)))
+        when(assetRepository.findFirstByEventIdAndContentHashAndIsDeleted(eq(eventId), eq("dup-hash"), eq(false)))
                 .thenReturn(Optional.of(existingAsset));
 
-        MockMultipartFile file = new MockMultipartFile("files", "photo.jpg", "image/jpeg", "duplicate-content".getBytes());
+        PresignUploadRequestDto request = PresignUploadRequestDto.builder()
+                .files(List.of(FileMetadata.builder()
+                        .filename("photo.jpg")
+                        .contentType("image/jpeg")
+                        .size(1024L)
+                        .contentHash("dup-hash")
+                        .build()))
+                .build();
 
-        BulkUploadResponseDto response = uploadService.uploadImages(eventId, null, List.of(file), photographerId);
+        PresignUploadResponseDto response = uploadService.presignUploads(eventId, request, photographerId);
 
-        assertNotNull(response);
+        assertEquals(1, response.getDuplicateCount());
+        assertEquals(0, response.getReadyCount());
+        assertTrue(response.getItems().get(0).isDuplicate());
+        assertNull(response.getItems().get(0).getUploadUrl());
+        verify(storageService, never()).generateSignedUploadUrl(anyString(), anyString(), any());
+        verify(assetRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("presignUploads throws AccessDeniedException if photographer does not own event")
+    void testPresignUploads_Unauthorized() {
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
+
+        PresignUploadRequestDto request = PresignUploadRequestDto.builder()
+                .files(List.of(FileMetadata.builder()
+                        .filename("photo.jpg")
+                        .contentType("image/jpeg")
+                        .size(1024L)
+                        .build()))
+                .build();
+
+        assertThrows(AccessDeniedException.class, () ->
+                uploadService.presignUploads(eventId, request, 999L));
+    }
+
+    @Test
+    @DisplayName("completeUploads verifies GCS object exists, updates status UPLOADED, and triggers async processing")
+    void testCompleteUploads_Success() {
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
+
+        AssetDetails pendingAsset = AssetDetails.builder()
+                .id(501L)
+                .eventId(eventId)
+                .photographerId(photographerId)
+                .originalFilename("photo.jpg")
+                .assetUrl("events/1/original/photo.jpg")
+                .contentType("image/jpeg")
+                .status("PENDING_UPLOAD")
+                .isDeleted(false)
+                .build();
+
+        when(assetRepository.findByIdAndEventId(501L, eventId)).thenReturn(Optional.of(pendingAsset));
+        when(storageService.getObjectInfo("events/1/original/photo.jpg"))
+                .thenReturn(Optional.of(new StorageObjectInfo(2048L, "image/jpeg")));
+        when(assetRepository.save(any(AssetDetails.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        BulkUploadResponseDto response = uploadService.completeUploads(
+                eventId, CompleteUploadRequestDto.builder().assetIds(List.of(501L)).build(), photographerId);
+
         assertEquals(1, response.getTotalFiles());
+        assertEquals(1, response.getSuccessCount());
+        assertEquals(0, response.getFailureCount());
 
         UploadResponseDto result = response.getResults().get(0);
-        assertEquals("COMPLETED", result.getStatus());
-        assertEquals(99L, result.getAssetId());
-        assertTrue(result.getMessage().contains("Duplicate file detected"));
+        assertEquals("UPLOADED", result.getStatus());
+        assertEquals(2048L, result.getSize());
 
-        verify(storageService, never()).upload(anyString(), any(), anyString());
-        verify(assetRepository, never()).save(any());
+        verify(asyncFaceProcessingService, times(1))
+                .processAssetFaceEmbeddings(501L, "events/1/original/photo.jpg");
+    }
+
+    @Test
+    @DisplayName("completeUploads marks asset FAILED when object is missing in GCS")
+    void testCompleteUploads_MissingGcsObject() {
+        when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
+
+        AssetDetails pendingAsset = AssetDetails.builder()
+                .id(502L)
+                .eventId(eventId)
+                .photographerId(photographerId)
+                .originalFilename("missing.jpg")
+                .assetUrl("events/1/original/missing.jpg")
+                .status("PENDING_UPLOAD")
+                .isDeleted(false)
+                .build();
+
+        when(assetRepository.findByIdAndEventId(502L, eventId)).thenReturn(Optional.of(pendingAsset));
+        when(storageService.getObjectInfo("events/1/original/missing.jpg")).thenReturn(Optional.empty());
+        when(assetRepository.save(any(AssetDetails.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        BulkUploadResponseDto response = uploadService.completeUploads(
+                eventId, CompleteUploadRequestDto.builder().assetIds(List.of(502L)).build(), photographerId);
+
+        assertEquals(1, response.getTotalFiles());
+        assertEquals(0, response.getSuccessCount());
+        assertEquals(1, response.getFailureCount());
+        assertEquals("FAILED", pendingAsset.getStatus());
         verify(asyncFaceProcessingService, never()).processAssetFaceEmbeddings(anyLong(), anyString());
     }
 
     @Test
-    @DisplayName("Upload fails if photographer is unauthorized")
-    void testUploadImages_UnauthorizedPhotographer() {
-        when(eventRepository.findById(eventId)).thenReturn(Optional.of(testEvent));
-        MockMultipartFile file = new MockMultipartFile("files", "photo.jpg", "image/jpeg", "content".getBytes());
-
-        assertThrows(RuntimeException.class, () ->
-                uploadService.uploadImages(eventId, null, List.of(file), 999L));
-    }
-
-    @Test
-    @DisplayName("Async face processing downloads from GCS and updates status to COMPLETED when faces are detected")
-    void testAsyncFaceProcessing_Success() throws Exception {
+    @DisplayName("Async processing downloads from GCS, generates & uploads thumbnail, and marks COMPLETED")
+    void testAsyncFaceProcessing_GeneratesThumbnailAndEmbeddings() throws Exception {
         String objectKey = "events/1/original/test.jpg";
         when(storageService.download(objectKey)).thenReturn("sample-image-bytes".getBytes());
+        when(thumbnailService.generateThumbnail(any(byte[].class), eq("image/jpeg")))
+                .thenReturn("thumb-bytes".getBytes());
+        when(storageService.upload(anyString(), any(byte[].class), eq("image/jpeg")))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         AssetDetails asset = AssetDetails.builder()
                 .id(10L)
                 .eventId(eventId)
                 .originalFilename("test.jpg")
                 .contentType("image/jpeg")
+                .assetUrl(objectKey)
+                .thumbnailUrl(null)
                 .status("UPLOADED")
                 .build();
 
@@ -230,8 +310,11 @@ class UploadServiceTest {
 
         AssetDetails finalAsset = assetCaptor.getValue();
         assertEquals("COMPLETED", finalAsset.getStatus());
+        assertNotNull(finalAsset.getThumbnailUrl());
+        assertTrue(finalAsset.getThumbnailUrl().startsWith("events/1/thumbnail/"));
         assertNull(finalAsset.getFailureReason());
 
+        verify(storageService, times(1)).upload(startsWith("events/1/thumbnail/"), any(byte[].class), eq("image/jpeg"));
         verify(faceEmbeddingRepository, times(1)).insertFaceEmbedding(eq(10L), anyString());
         verify(storageService, times(1)).download(objectKey);
     }
@@ -241,21 +324,22 @@ class UploadServiceTest {
     void testAsyncFaceProcessing_VenuePhotoWithoutFace() throws Exception {
         String objectKey = "events/1/original/stage_decorations.jpg";
         when(storageService.download(objectKey)).thenReturn("venue-stage-bytes".getBytes());
+        when(thumbnailService.generateThumbnail(any(byte[].class), anyString())).thenReturn(null);
 
         AssetDetails asset = AssetDetails.builder()
                 .id(20L)
                 .eventId(eventId)
                 .originalFilename("stage_decorations.jpg")
+                .assetUrl(objectKey)
                 .status("UPLOADED")
                 .build();
 
         when(assetRepository.findById(20L)).thenReturn(Optional.of(asset));
 
-        // Return 0 faces detected (decoration/scenery photo)
-        EmbeddingResponseDto emptyFacesResponse = EmbeddingResponseDto.builder()
+        EmbeddingResponseDto emptyResponse = EmbeddingResponseDto.builder()
                 .faces(List.of())
                 .build();
-        when(faceEmbeddingService.getAllFaces(any(MultipartFile.class))).thenReturn(emptyFacesResponse);
+        when(faceEmbeddingService.getAllFaces(any(MultipartFile.class))).thenReturn(emptyResponse);
 
         asyncFaceProcessingServiceReal.processAssetFaceEmbeddings(20L, objectKey);
 
@@ -264,10 +348,9 @@ class UploadServiceTest {
 
         AssetDetails finalAsset = assetCaptor.getValue();
         assertEquals("COMPLETED", finalAsset.getStatus());
+        assertEquals(objectKey, finalAsset.getThumbnailUrl());
         assertNull(finalAsset.getFailureReason());
 
-        // 0 face embeddings inserted
         verify(faceEmbeddingRepository, never()).insertFaceEmbedding(anyLong(), anyString());
-        verify(storageService, times(1)).download(objectKey);
     }
 }

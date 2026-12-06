@@ -126,6 +126,22 @@ class GcsStorageServiceTest {
     }
 
     @Test
+    @DisplayName("Generate V4 signed PUT upload URL delegates to Storage.signUrl")
+    void testGenerateSignedUploadUrl_Success() throws Exception {
+        String objectKey = "events/1/original/photo.jpg";
+        URL mockUrl = URI.create("https://storage.googleapis.com/grabpic-media/events/1/original/photo.jpg?X-Goog-Signature=put").toURL();
+
+        when(storage.signUrl(any(BlobInfo.class), eq(15L), eq(TimeUnit.MINUTES), any(Storage.SignUrlOption[].class)))
+                .thenReturn(mockUrl);
+
+        String result = gcsStorageService.generateSignedUploadUrl(objectKey, "image/jpeg", Duration.ofMinutes(15));
+
+        assertNotNull(result);
+        assertTrue(result.contains("X-Goog-Signature=put"));
+        verify(storage, times(1)).signUrl(any(BlobInfo.class), eq(15L), eq(TimeUnit.MINUTES), any(Storage.SignUrlOption[].class));
+    }
+
+    @Test
     @DisplayName("Generate signed URL clamps requested duration to max-duration-minutes")
     void testGenerateSignedUrl_ClampsToMaxDuration() throws Exception {
         String objectKey = "events/1/original/large.jpg";

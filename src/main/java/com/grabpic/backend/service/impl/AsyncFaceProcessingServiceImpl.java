@@ -1,5 +1,6 @@
 package com.grabpic.backend.service.impl;
 
+import com.grabpic.backend.config.properties.GcpStorageProperties;
 import com.grabpic.backend.converter.VectorConverter;
 import com.grabpic.backend.dto.response.EmbeddingResponseDto;
 import com.grabpic.backend.dto.response.FaceEmbeddingDto;
@@ -10,7 +11,9 @@ import com.grabpic.backend.repository.FaceEmbeddingRepository;
 import com.grabpic.backend.service.AsyncFaceProcessingService;
 import com.grabpic.backend.service.FaceEmbeddingService;
 import com.grabpic.backend.service.StorageService;
+import com.grabpic.backend.service.ThumbnailService;
 import com.grabpic.backend.util.ByteArrayMultipartFile;
+import com.grabpic.backend.util.ObjectKeyGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -28,15 +31,17 @@ public class AsyncFaceProcessingServiceImpl implements AsyncFaceProcessingServic
     private final FaceEmbeddingRepository faceEmbeddingRepository;
     private final FaceEmbeddingService faceEmbeddingService;
     private final StorageService storageService;
+    private final ThumbnailService thumbnailService;
+    private final GcpStorageProperties gcpStorageProperties;
 
     @Override
     @Async("faceProcessingExecutor")
     public void processAssetFaceEmbeddings(Long assetId, String objectKey) {
-        log.info("Starting background face processing for assetId={}, objectKey={}", assetId, objectKey);
+        log.info("Starting background processing for assetId={}, objectKey={}", assetId, objectKey);
 
         AssetDetails asset = assetRepository.findById(assetId).orElse(null);
         if (asset == null || Boolean.TRUE.equals(asset.getIsDeleted())) {
-            log.warn("Asset id={} not found or deleted; skipping background face processing.", assetId);
+            log.warn("Asset id={} not found or deleted; skipping background processing.", assetId);
             return;
         }
 
@@ -55,15 +60,29 @@ public class AsyncFaceProcessingServiceImpl implements AsyncFaceProcessingServic
             String filename = asset.getOriginalFilename() != null ? asset.getOriginalFilename() : "image.jpg";
             String contentType = asset.getContentType() != null ? asset.getContentType() : "image/jpeg";
 
+            // 3. Generate and upload thumbnail to GCS if not yet created
+            if (asset.getThumbnailUrl() == null || asset.getThumbnailUrl().isBlank()) {
+                byte[] thumbnailBytes = thumbnailService.generateThumbnail(fileBytes, contentType);
+                if (thumbnailBytes != null && thumbnailBytes.length > 0) {
+                    String thumbnailKey = ObjectKeyGenerator.generateThumbnailKey(
+                            gcpStorageProperties, asset.getEventId(), asset.getContentHash(), filename);
+                    String uploadedThumbnailKey = storageService.upload(thumbnailKey, thumbnailBytes, "image/jpeg");
+                    asset.setThumbnailUrl(uploadedThumbnailKey);
+                    log.debug("Generated and uploaded thumbnail for assetId={}: key='{}'", assetId, uploadedThumbnailKey);
+                } else {
+                    asset.setThumbnailUrl(objectKey);
+                }
+            }
+
             MultipartFile multipartFile = new ByteArrayMultipartFile(fileBytes, filename, filename, contentType);
 
-            // 3. Call InsightFace service
+            // 4. Call InsightFace service
             EmbeddingResponseDto responseDto = faceEmbeddingService.getAllFaces(multipartFile);
 
             int faceCount = 0;
             if (responseDto != null && responseDto.getFaces() != null) {
                 faceCount = responseDto.getFaces().size();
-                // 4. Save face embeddings into pgvector repository
+                // 5. Save face embeddings into pgvector repository
                 for (FaceEmbeddingDto face : responseDto.getFaces()) {
                     float[] embeddingArray = convertDoubleListToFloatArray(face.getEmbedding());
                     String vectorStr = VectorConverter.convertFloatArrayToVectorString(embeddingArray);
@@ -71,7 +90,7 @@ public class AsyncFaceProcessingServiceImpl implements AsyncFaceProcessingServic
                 }
             }
 
-            // 5. Mark status COMPLETED for all valid event photos (whether containing faces or venue/decorations)
+            // 6. Mark status COMPLETED for all valid event photos (whether containing faces or venue/decorations)
             asset.setStatus("COMPLETED");
             asset.setFailureReason(null);
             assetRepository.save(asset);
@@ -84,7 +103,7 @@ public class AsyncFaceProcessingServiceImpl implements AsyncFaceProcessingServic
             asset.setFailureReason("Face detection service unavailable.");
             assetRepository.save(asset);
         } catch (Exception e) {
-            log.error("Failed face processing for assetId={}: {}", assetId, e.getMessage(), e);
+            log.error("Failed processing for assetId={}: {}", assetId, e.getMessage(), e);
             asset.setStatus("FAILED");
             asset.setFailureReason(e.getMessage());
             assetRepository.save(asset);

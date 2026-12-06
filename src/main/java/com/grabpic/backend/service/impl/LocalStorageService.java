@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
+import java.util.Optional;
 
 @Slf4j
 public class LocalStorageService implements StorageService {
@@ -72,6 +73,33 @@ public class LocalStorageService implements StorageService {
         }
         // Local fallback: returns local simulated URL
         return "/storage/" + objectKey;
+    }
+
+    @Override
+    public String generateSignedUploadUrl(String objectKey, String contentType, Duration duration) {
+        if (objectKey == null || objectKey.isBlank()) {
+            throw new IllegalArgumentException("ObjectKey cannot be null or blank");
+        }
+        return "/storage/upload/" + objectKey;
+    }
+
+    @Override
+    public Optional<StorageObjectInfo> getObjectInfo(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return Optional.empty();
+        }
+        Path targetPath = resolvePath(objectKey);
+        if (!Files.exists(targetPath)) {
+            return Optional.empty();
+        }
+        try {
+            long size = Files.size(targetPath);
+            String contentType = Files.probeContentType(targetPath);
+            return Optional.of(new StorageObjectInfo(size, contentType));
+        } catch (IOException e) {
+            log.warn("Failed to inspect local file metadata for key={}: {}", objectKey, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     @Override
