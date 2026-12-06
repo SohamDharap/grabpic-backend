@@ -26,6 +26,8 @@ import java.util.UUID;
 @Slf4j
 public class SearchServiceImpl implements SearchService {
 
+    private static final double MAX_COSINE_DISTANCE = 0.75;
+
     private final EventRepository eventRepository;
     private final FaceEmbeddingRepository faceEmbeddingRepository;
     private final FaceEmbeddingService faceEmbeddingService;
@@ -35,6 +37,11 @@ public class SearchServiceImpl implements SearchService {
 
     @Override
     public List<SearchResultDto> searchByFace(String publicToken, MultipartFile selfieFile) {
+        return searchByFacePaginated(publicToken, selfieFile, null, null).results();
+    }
+
+    @Override
+    public SearchPageResult searchByFacePaginated(String publicToken, MultipartFile selfieFile, Integer page, Integer size) {
         try {
             // Validate event exists
             UUID tokenUuid = UUID.fromString(publicToken);
@@ -48,54 +55,72 @@ public class SearchServiceImpl implements SearchService {
             float[] queryEmbeddingArray = convertDoubleListToFloatArray(queryEmbedding);
             String queryVectorString = VectorConverter.convertFloatArrayToVectorString(queryEmbeddingArray);
 
-            log.info("Executing pgvector cosine distance search for eventId: {}", event.getId());
-            List<Object[]> results = faceEmbeddingRepository.findSimilarEmbeddings(
-                    event.getId(), queryVectorString, 20);
+            log.info("Executing unlimited pgvector cosine distance search for eventId: {}", event.getId());
+            List<Object[]> allMatches = faceEmbeddingRepository.findAllMatchingEmbeddings(
+                    event.getId(), queryVectorString, MAX_COSINE_DISTANCE);
 
-            log.info("pgvector returned {} candidate face matches from DB", results.size());
+            // Filter defensively in case a mock or DB query returns items above threshold
+            List<Object[]> validMatches = new ArrayList<>();
+            for (Object[] row : allMatches) {
+                double distance = ((Number) row[3]).doubleValue();
+                if (distance <= MAX_COSINE_DISTANCE) {
+                    validMatches.add(row);
+                }
+            }
+
+            long totalCount = validMatches.size();
+            int safePage = (page != null && page >= 0) ? page : 0;
+            int safeSize = (size != null && size > 0) ? size : (int) totalCount;
+
+            List<Object[]> pageSlice;
+            boolean hasMore = false;
+            if (size != null && size > 0) {
+                int fromIndex = Math.min(safePage * safeSize, validMatches.size());
+                int toIndex = Math.min(fromIndex + safeSize, validMatches.size());
+                pageSlice = validMatches.subList(fromIndex, toIndex);
+                hasMore = toIndex < validMatches.size();
+            } else {
+                pageSlice = validMatches;
+            }
 
             Duration signedUrlDuration = Duration.ofMinutes(gcpStorageProperties.getSignedUrl().getDurationMinutes());
 
-            // Convert results to SearchResultDto with signed asset and thumbnail URLs
-            List<SearchResultDto> searchResults = new ArrayList<>();
-            for (Object[] result : results) {
+            // Sign GCS URLs only for the requested page slice
+            List<SearchResultDto> searchResults = new ArrayList<>(pageSlice.size());
+            for (Object[] result : pageSlice) {
                 Long assetId = ((Number) result[0]).longValue();
                 String assetKey = (String) result[1];
                 String thumbnailKey = (String) result[2];
                 double distance = ((Number) result[3]).doubleValue();
 
-                // Cosine similarity = 1 - cosine distance
                 double similarity = Math.max(0.0, 1.0 - distance);
-                log.info("Candidate assetId: {}, distance: {}, similarity: {}", assetId, distance, similarity);
+                log.debug("Matched assetId: {}, distance: {}, similarity: {}", assetId, distance, similarity);
 
-                // Include matches with Cosine Distance <= 0.75 (Cosine Similarity >= 0.25)
-                if (distance <= 0.75) {
-                    String signedThumbnailUrl = null;
-                    if (storageProperties.isGenerateSignedUrlsForThumbnails() && thumbnailKey != null) {
-                        try {
-                            signedThumbnailUrl = storageService.generateSignedUrl(thumbnailKey, signedUrlDuration);
-                        } catch (Exception e) {
-                            log.error("Failed to sign thumbnail URL for key '{}' (assetId={}): {}", thumbnailKey, assetId, e.getMessage());
-                            signedThumbnailUrl = null;
-                        }
+                String signedThumbnailUrl = null;
+                if (storageProperties.isGenerateSignedUrlsForThumbnails() && thumbnailKey != null) {
+                    try {
+                        signedThumbnailUrl = storageService.generateSignedUrl(thumbnailKey, signedUrlDuration);
+                    } catch (Exception e) {
+                        log.error("Failed to sign thumbnail URL for key '{}' (assetId={}): {}", thumbnailKey, assetId, e.getMessage());
                     }
-
-                    String signedAssetUrl = null;
-                    if (assetKey != null) {
-                        try {
-                            signedAssetUrl = storageService.generateSignedUrl(assetKey, signedUrlDuration);
-                        } catch (Exception e) {
-                            log.error("Failed to sign asset URL for key '{}' (assetId={}): {}", assetKey, assetId, e.getMessage());
-                            signedAssetUrl = null;
-                        }
-                    }
-
-                    searchResults.add(new SearchResultDto(assetId, signedAssetUrl, signedThumbnailUrl, similarity));
                 }
+
+                String signedAssetUrl = null;
+                if (assetKey != null) {
+                    try {
+                        signedAssetUrl = storageService.generateSignedUrl(assetKey, signedUrlDuration);
+                    } catch (Exception e) {
+                        log.error("Failed to sign asset URL for key '{}' (assetId={}): {}", assetKey, assetId, e.getMessage());
+                    }
+                }
+
+                searchResults.add(new SearchResultDto(assetId, signedAssetUrl, signedThumbnailUrl, similarity));
             }
 
-            log.info("Found {} matching photos for event {}", searchResults.size(), event.getId());
-            return searchResults;
+            log.info("Found {} total matching photos for event {} (returning {} for page={}, size={})",
+                    totalCount, event.getId(), searchResults.size(), safePage, safeSize);
+
+            return new SearchPageResult(searchResults, totalCount, hasMore, safePage, safeSize);
 
         } catch (FaceEmbeddingException.NoFaceDetectedException e) {
             log.warn("No face detected in selfie image");

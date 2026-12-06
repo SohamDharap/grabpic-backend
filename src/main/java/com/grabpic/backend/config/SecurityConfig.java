@@ -107,7 +107,7 @@ public class SecurityConfig {
 
         // Expose response headers to frontend
         configuration.setExposedHeaders(
-                List.of("Authorization", "Content-Disposition")
+                List.of("Authorization", "Content-Disposition", "X-Total-Count", "X-Has-More", "X-Page", "X-Page-Size")
         );
 
         // Apply CORS configuration to all endpoints

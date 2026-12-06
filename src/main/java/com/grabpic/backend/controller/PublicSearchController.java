@@ -2,6 +2,7 @@ package com.grabpic.backend.controller;
 
 import com.grabpic.backend.dto.response.SearchResultDto;
 import com.grabpic.backend.service.SearchService;
+import com.grabpic.backend.service.SearchService.SearchPageResult;
 import com.grabpic.backend.util.FileValidationUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,7 +24,9 @@ public class PublicSearchController {
     @PostMapping
     public ResponseEntity<List<SearchResultDto>> searchByFace(
             @PathVariable String publicToken,
-            @RequestParam("selfie") MultipartFile selfieFile) {
+            @RequestParam("selfie") MultipartFile selfieFile,
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size) {
 
         if (selfieFile.isEmpty()) {
             return ResponseEntity.badRequest().build();
@@ -33,10 +36,13 @@ public class PublicSearchController {
             return ResponseEntity.badRequest().build();
         }
 
-        List<SearchResultDto> results = searchService.searchByFace(publicToken, selfieFile);
+        SearchPageResult result = searchService.searchByFacePaginated(publicToken, selfieFile, page, size);
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore().mustRevalidate())
-                .body(results);
+                .header("X-Total-Count", String.valueOf(result.totalCount()))
+                .header("X-Has-More", String.valueOf(result.hasMore()))
+                .header("X-Page", String.valueOf(result.page()))
+                .header("X-Page-Size", String.valueOf(result.size()))
+                .body(result.results());
     }
 }
-

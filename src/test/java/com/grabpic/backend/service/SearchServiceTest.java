@@ -91,7 +91,7 @@ class SearchServiceTest {
         dbResults.add(new Object[]{10L, "events/1/original/photo1.jpg", "events/1/thumbnail/thumb1.jpg", 0.20});
         dbResults.add(new Object[]{20L, "events/1/original/photo2.jpg", "events/1/thumbnail/thumb2.jpg", 0.90}); // > 0.75 distance, excluded
 
-        when(faceEmbeddingRepository.findSimilarEmbeddings(eq(1L), anyString(), eq(20)))
+        when(faceEmbeddingRepository.findAllMatchingEmbeddings(eq(1L), anyString(), eq(0.75)))
                 .thenReturn(dbResults);
 
         when(storageService.generateSignedUrl(eq("events/1/thumbnail/thumb1.jpg"), any(Duration.class)))
@@ -128,7 +128,7 @@ class SearchServiceTest {
 
         List<Object[]> dbResults = new ArrayList<>();
         dbResults.add(new Object[]{10L, "events/1/original/photo1.jpg", "events/1/thumbnail/thumb1.jpg", 0.10});
-        when(faceEmbeddingRepository.findSimilarEmbeddings(eq(1L), anyString(), eq(20)))
+        when(faceEmbeddingRepository.findAllMatchingEmbeddings(eq(1L), anyString(), eq(0.75)))
                 .thenReturn(dbResults);
 
         when(storageService.generateSignedUrl(anyString(), any(Duration.class)))
@@ -159,5 +159,36 @@ class SearchServiceTest {
                 () -> searchService.searchByFace(publicToken.toString(), selfie));
 
         assertTrue(ex.getMessage().contains("No face detected in the selfie"));
+    }
+
+    @Test
+    @DisplayName("searchByFacePaginated returns requested page slice and only signs URLs for that page")
+    void testSearchByFacePaginated_SlicesAndSignsOnlyPage() {
+        when(eventRepository.findByPublicTokenAndIsActive(eq(publicToken), eq(true)))
+                .thenReturn(Optional.of(event));
+
+        MockMultipartFile selfie = new MockMultipartFile(
+                "selfie", "selfie.jpg", "image/jpeg", new byte[]{1, 2, 3});
+        when(faceEmbeddingService.getEmbedding(any())).thenReturn(List.of(0.1, 0.2));
+
+        List<Object[]> dbResults = new ArrayList<>();
+        for (long i = 1; i <= 25; i++) {
+            dbResults.add(new Object[]{i, "events/1/original/p" + i + ".jpg", "events/1/thumbnail/t" + i + ".jpg", 0.20});
+        }
+        when(faceEmbeddingRepository.findAllMatchingEmbeddings(eq(1L), anyString(), eq(0.75)))
+                .thenReturn(dbResults);
+        when(storageService.generateSignedUrl(anyString(), any(Duration.class)))
+                .thenReturn("https://storage.googleapis.com/signed");
+
+        SearchService.SearchPageResult page0 = searchService.searchByFacePaginated(publicToken.toString(), selfie, 0, 20);
+        assertEquals(25L, page0.totalCount());
+        assertTrue(page0.hasMore());
+        assertEquals(20, page0.results().size());
+        verify(storageService, times(40)).generateSignedUrl(anyString(), any(Duration.class));
+
+        SearchService.SearchPageResult page1 = searchService.searchByFacePaginated(publicToken.toString(), selfie, 1, 20);
+        assertEquals(25L, page1.totalCount());
+        assertFalse(page1.hasMore());
+        assertEquals(5, page1.results().size());
     }
 }

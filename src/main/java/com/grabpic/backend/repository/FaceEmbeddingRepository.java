@@ -35,6 +35,20 @@ public interface FaceEmbeddingRepository extends JpaRepository<FaceEmbeddings, L
                                        @Param("queryVector") String queryVector, 
                                        @Param("limit") int limit);
 
+    // Unlimited, deduplicated vector similarity search filtered by max cosine distance
+    @Query(value = "SELECT fe.asset_id, a.asset_url, a.thumbnail_url, " +
+                   "MIN(fe.embedding <=> CAST(:queryVector AS vector)) AS distance " +
+                   "FROM td_face_embeddings fe " +
+                   "JOIN td_asset_details a ON fe.asset_id = a.id " +
+                   "WHERE a.event_id = :eventId " +
+                   "  AND a.is_deleted = false " +
+                   "  AND (fe.embedding <=> CAST(:queryVector AS vector)) <= :maxDistance " +
+                   "GROUP BY fe.asset_id, a.asset_url, a.thumbnail_url " +
+                   "ORDER BY MIN(fe.embedding <=> CAST(:queryVector AS vector)) ASC", nativeQuery = true)
+    List<Object[]> findAllMatchingEmbeddings(@Param("eventId") Long eventId,
+                                             @Param("queryVector") String queryVector,
+                                             @Param("maxDistance") double maxDistance);
+
     @Modifying
     @Transactional
     @Query("DELETE FROM FaceEmbeddings fe WHERE fe.assetId = :assetId")
