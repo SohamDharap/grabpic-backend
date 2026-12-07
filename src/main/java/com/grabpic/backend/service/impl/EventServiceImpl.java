@@ -9,10 +9,12 @@ import com.grabpic.backend.dto.response.PublicEventDetailsDto;
 import com.grabpic.backend.entity.AssetDetails;
 import com.grabpic.backend.entity.EventDetails;
 import com.grabpic.backend.entity.EventPhotographer;
+import com.grabpic.backend.entity.UserDetails;
 import com.grabpic.backend.repository.AssetRepository;
 import com.grabpic.backend.repository.EventPhotographerRepository;
 import com.grabpic.backend.repository.EventRepository;
 import com.grabpic.backend.repository.FaceEmbeddingRepository;
+import com.grabpic.backend.repository.UserRepository;
 import com.grabpic.backend.service.EventService;
 import com.grabpic.backend.service.StorageService;
 import com.grabpic.backend.util.ObjectKeyGenerator;
@@ -34,6 +36,7 @@ public class EventServiceImpl implements EventService {
 
     private final EventRepository eventRepository;
     private final EventPhotographerRepository eventPhotographerRepository;
+    private final UserRepository userRepository;
     private final AssetRepository assetRepository;
     private final FaceEmbeddingRepository faceEmbeddingRepository;
     private final StorageService storageService;
@@ -92,12 +95,25 @@ public class EventServiceImpl implements EventService {
         UUID tokenUuid = UUID.fromString(publicToken);
         EventDetails event = eventRepository.findByPublicTokenAndIsActive(tokenUuid, true)
                 .orElseThrow(() -> new RuntimeException("Event not found or inactive"));
+
+        UserDetails photographer = userRepository.findById(event.getPhotographerId()).orElse(null);
+        String photographerName = null;
+        if (photographer != null) {
+            String first = photographer.getFirstname() != null ? photographer.getFirstname().trim() : "";
+            String last = photographer.getLastname() != null ? photographer.getLastname().trim() : "";
+            String combined = (first + " " + last).trim();
+            photographerName = combined.isEmpty() ? null : combined;
+        }
+
         return PublicEventDetailsDto.builder()
                 .name(event.getName())
                 .venue(event.getVenue())
                 .eventDate(event.getEventDate())
                 .description(event.getDescription())
                 .ownerName(event.getOwnerName())
+                .photographerName(photographerName)
+                .photographerPhone(photographer != null ? photographer.getPhoneNumber() : null)
+                .photographerEmail(photographer != null ? photographer.getEmail() : null)
                 .build();
     }
 

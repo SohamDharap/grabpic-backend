@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 
 /**
  * Publicly exposed event metadata DTO for guest users.
- * Omits sensitive details like ownerContact, photographerId, and publicToken.
+ * Omits sensitive client details like ownerContact, photographerId, and publicToken.
  */
 @Data
 @Builder
@@ -22,4 +22,9 @@ public class PublicEventDetailsDto {
     private LocalDateTime eventDate;
     private String description;
     private String ownerName;
+
+    // Photographer promotional / contact details
+    private String photographerName;
+    private String photographerPhone;
+    private String photographerEmail;
 }
